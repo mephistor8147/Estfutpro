@@ -211,7 +211,63 @@ export const ProbabilityHero: React.FC<ProbabilityHeroProps> = ({
                 {model.bttsPct}%
               </span>
             </div>
+            {(model.over05HtPct !== undefined || model.lateGoal70PlusPct !== undefined) && (
+              <div className="py-2.5 flex flex-col min-[420px]:flex-row min-[420px]:items-center justify-between gap-0.5 min-[420px]:gap-4">
+                <span className="text-slate-500 dark:text-slate-400 shrink-0">Padrão por tempo</span>
+                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums min-[420px]:text-right">
+                  {model.over05HtPct !== undefined ? `1ºT +0,5 (${model.over05HtPct}%)` : ''}
+                  {model.over05HtPct !== undefined && model.lateGoal70PlusPct !== undefined ? ' · ' : ''}
+                  {model.lateGoal70PlusPct !== undefined ? `Gol 70'+ (${model.lateGoal70PlusPct}%)` : ''}
+                </span>
+              </div>
+            )}
           </div>
+
+          {model.valueBets && model.valueBets.length > 0 && (
+            <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Probabilidade Real vs Odd da Casa
+                  {data.bookmakerOdds?.provider ? ` (${data.bookmakerOdds.provider})` : ''}
+                </span>
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  Comparativo EV%
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                {model.valueBets.slice(0, 4).map((vb) => (
+                  <div
+                    key={vb.market}
+                    className="py-2 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
+                      {vb.market}
+                    </span>
+                    <div className="flex items-center gap-2.5 font-mono tabular-nums shrink-0">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Justa @{vb.fairOdd.toFixed(2)} ({vb.modelProbPct}%)
+                      </span>
+                      <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                        Casa @{vb.bookmakerOdd.toFixed(2)}
+                      </span>
+                      <span
+                        className={`font-bold ${
+                          vb.isValue
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : vb.edgePct > 0
+                              ? 'text-slate-700 dark:text-slate-300'
+                              : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {vb.edgePct >= 0 ? '+' : ''}
+                        {vb.edgePct.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Responsive action strip */}

@@ -22,6 +22,7 @@ import type {
   LiveMatchScore,
   MatchSearchWindow,
   MatchSortMode,
+  MultipleBetType,
   MultipleHistoryItem,
   MultipleHistoryLeg,
   MultipleTipStatus,
@@ -610,12 +611,29 @@ function buildMultipleCreateDoc(uid: string, item: MultipleHistoryItem) {
     stake: clampNum(item.stake, 0, 10000000, 0),
     potentialReturn: clampNum(item.potentialReturn, 0, 100000000, 0),
     status:
-      item.status === 'won' || item.status === 'lost' ? item.status : 'pending',
+      item.status === 'won' ||
+      item.status === 'lost' ||
+      item.status === 'cashed_out'
+        ? item.status
+        : 'pending',
     savedAtIso: clampStr(item.createdAt, 64, nowIso),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
+  if (
+    item.betType === 'single' ||
+    item.betType === 'multiple' ||
+    item.betType === 'sgp'
+  ) {
+    rawDoc.betType = item.betType;
+  }
+  if (typeof item.cashedOutAmount === 'number' && Number.isFinite(item.cashedOutAmount)) {
+    rawDoc.cashedOutAmount = clampNum(item.cashedOutAmount, 0, 100000000, 0);
+  }
+  if (item.cashedOutAt) {
+    rawDoc.cashedOutAt = clampStr(item.cashedOutAt, 64);
+  }
   if (item.source === 'tip' || item.source === 'image') {
     rawDoc.source = item.source;
   }
@@ -636,6 +654,14 @@ function mapMultipleSnap(
   id: string,
   d: Record<string, any>
 ): MultipleHistoryItem {
+  const betType: MultipleBetType | undefined =
+    d.betType === 'single' || d.betType === 'multiple' || d.betType === 'sgp'
+      ? d.betType
+      : undefined;
+  const status: MultipleTipStatus =
+    d.status === 'won' || d.status === 'lost' || d.status === 'cashed_out'
+      ? d.status
+      : 'pending';
   return {
     id,
     tipSignature: String(d.tipSignature || id),
@@ -651,7 +677,13 @@ function mapMultipleSnap(
     totalOdd: Number(d.totalOdd ?? 1),
     stake: Number(d.stake ?? 0),
     potentialReturn: Number(d.potentialReturn ?? 0),
-    status: d.status === 'won' || d.status === 'lost' ? d.status : 'pending',
+    status,
+    betType,
+    cashedOutAmount:
+      typeof d.cashedOutAmount === 'number' && Number.isFinite(d.cashedOutAmount)
+        ? Number(d.cashedOutAmount)
+        : undefined,
+    cashedOutAt: d.cashedOutAt ? String(d.cashedOutAt) : undefined,
     source: d.source === 'tip' || d.source === 'image' ? d.source : undefined,
     bookmaker: d.bookmaker ? String(d.bookmaker) : undefined,
     notes: d.notes ? String(d.notes) : undefined,
@@ -720,12 +752,37 @@ export async function updateUserMultipleSlip(
   const payload: Record<string, unknown> = {
     legs: sanitizeLegs(updates.legs),
     status:
-      updates.status === 'won' || updates.status === 'lost'
+      updates.status === 'won' ||
+      updates.status === 'lost' ||
+      updates.status === 'cashed_out'
         ? updates.status
         : 'pending',
     resolvedAt: updates.resolvedAt
       ? clampStr(updates.resolvedAt, 64)
       : deleteField(),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await updateDoc(doc(db, 'users', uid, 'multiples', docId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function cashOutUserMultipleSlip(
+  uid: string,
+  multipleId: string,
+  cashOutAmount: number,
+  cashedOutAtIso?: string
+): Promise<void> {
+  const docId = sanitizeDocId(multipleId);
+  const path = `users/${uid}/multiples/${docId}`;
+  const tsIso = clampStr(cashedOutAtIso || new Date().toISOString(), 64);
+  const payload: Record<string, unknown> = {
+    status: 'cashed_out',
+    cashedOutAmount: clampNum(cashOutAmount, 0, 100000000, 0),
+    cashedOutAt: tsIso,
+    resolvedAt: tsIso,
     updatedAt: serverTimestamp(),
   };
   try {

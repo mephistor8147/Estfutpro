@@ -2,6 +2,7 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import type {
   AnalysisResponsePayload,
   ChampionshipScope,
+  CompetitionVariableWeights,
   DailyBetsResponse,
   GroundingSource,
   LiveScoreMatchResult,
@@ -14,9 +15,14 @@ import type {
   ParsedBetSlipLeg,
   ParsedBetSlipResponse,
   SearchPreferences,
+  SerieAMultipleLeg,
   SerieAMultipleTip,
   SuggestedFixture,
+  SuperCombinedLeg,
   SuperCombinedTip,
+  TipAccuracyFeedbackRating,
+  TipCalibrationFeedbackPayload,
+  TipRiskLevel,
 } from '../types/football.js';
 import {
   analyzeMatchViaEspn,
@@ -28,16 +34,22 @@ import {
   fetchEspnLiveFixtures,
   fetchLiveScoresViaEspn,
   fetchTodayBettingMatchesViaEspn,
+  getMultipleMatchContextForAi,
   type MultipleLegCheckInput,
   type MultipleLegCheckResult,
 } from './espnProvider.js';
+import {
+  calculatePoissonModel,
+  computePoissonMarketsFromLambdas,
+  type PoissonMarketsSnapshot,
+} from './poisson.js';
 import { parseBetSlipOcrText } from './betSlipTextParser.js';
 import { MULTIPLE_COMPETITION_SET } from './competitions.js';
 
 const FIXTURES_TTL_MS = 30 * 60 * 1000;
 const ANALYSIS_TTL_MS = 15 * 60 * 1000;
 const MULTIPLE_TTL_MS = 30 * 60 * 1000;
-const DAILY_BETS_TTL_MS = 5 * 60 * 1000;
+const DAILY_BETS_TTL_MS = 25 * 1000;
 const LIVE_SCORE_TTL_MS = 20 * 1000;
 
 const fixturesCache = new Map<
@@ -61,6 +73,18 @@ const multipleCache = new Map<
 >();
 
 let superCombinedCache: { tip: SuperCombinedTip; expiresAt: number } | null = null;
+
+const AI_TIPS_TTL_MS = 25 * 60 * 1000;
+const aiCalibratedMultipleCache = new Map<
+  string,
+  { tip: SerieAMultipleTip; expiresAt: number }
+>();
+const aiCalibratedSuperCache = new Map<
+  string,
+  { tip: SuperCombinedTip; expiresAt: number }
+>();
+const inFlightAiMultiple = new Map<string, Promise<SerieAMultipleTip>>();
+const inFlightAiSuper = new Map<string, Promise<SuperCombinedTip>>();
 
 const liveScoreCache = new Map<
   string,
@@ -97,6 +121,41 @@ function getAiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function isTransientRateLimitError(err: any): boolean {
+  const status = Number(err?.status ?? err?.code ?? 0);
+  const msg = String(err?.message || '').toUpperCase();
+  return (
+    status === 429 ||
+    status === 503 ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('TOO MANY REQUESTS') ||
+    msg.includes('UNAVAILABLE')
+  );
+}
+
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  request: Parameters<GoogleGenAI['models']['generateContent']>[0],
+  maxRetries = 2
+) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await ai.models.generateContent(request);
+    } catch (err: any) {
+      lastError = err;
+      if (attempt >= maxRetries || !isTransientRateLimitError(err)) {
+        throw err;
+      }
+      const jitterMs = Math.floor(Math.random() * 450);
+      const delayMs = 1400 * Math.pow(2, attempt) + jitterMs;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
 }
 
 function extractGroundingSources(response: any): GroundingSource[] {
@@ -175,6 +234,10 @@ const matchAnalysisSchema = {
             avgGoalsConceded: { type: Type.NUMBER },
             homeSummary: { type: Type.STRING, nullable: true },
             awaySummary: { type: Type.STRING, nullable: true },
+            venueFilteredSummary: { type: Type.STRING, nullable: true },
+            venueMatchesCount: { type: Type.INTEGER, nullable: true },
+            venueAvgGoalsScored: { type: Type.NUMBER, nullable: true },
+            venueAvgGoalsConceded: { type: Type.NUMBER, nullable: true },
           },
           required: [
             'matches',
@@ -215,6 +278,10 @@ const matchAnalysisSchema = {
             avgGoalsConceded: { type: Type.NUMBER },
             homeSummary: { type: Type.STRING, nullable: true },
             awaySummary: { type: Type.STRING, nullable: true },
+            venueFilteredSummary: { type: Type.STRING, nullable: true },
+            venueMatchesCount: { type: Type.INTEGER, nullable: true },
+            venueAvgGoalsScored: { type: Type.NUMBER, nullable: true },
+            venueAvgGoalsConceded: { type: Type.NUMBER, nullable: true },
           },
           required: [
             'matches',
@@ -310,6 +377,16 @@ const matchAnalysisSchema = {
             bttsPct: { type: Type.NUMBER, nullable: true },
             over15Pct: { type: Type.NUMBER, nullable: true },
             over25Pct: { type: Type.NUMBER, nullable: true },
+            avgXg: { type: Type.NUMBER, nullable: true },
+            avgXga: { type: Type.NUMBER, nullable: true },
+            goalsMinusXg: { type: Type.NUMBER, nullable: true },
+            regressionAlert: { type: Type.STRING, nullable: true },
+            avgShotsConceded: { type: Type.NUMBER, nullable: true },
+            avgShotsOnTargetConceded: { type: Type.NUMBER, nullable: true },
+            avgCornersConceded: { type: Type.NUMBER, nullable: true },
+            over05HtPct: { type: Type.NUMBER, nullable: true },
+            lateGoalsScoredPct: { type: Type.NUMBER, nullable: true },
+            lateGoalsConcededPct: { type: Type.NUMBER, nullable: true },
           },
         },
         away: {
@@ -323,6 +400,16 @@ const matchAnalysisSchema = {
             bttsPct: { type: Type.NUMBER, nullable: true },
             over15Pct: { type: Type.NUMBER, nullable: true },
             over25Pct: { type: Type.NUMBER, nullable: true },
+            avgXg: { type: Type.NUMBER, nullable: true },
+            avgXga: { type: Type.NUMBER, nullable: true },
+            goalsMinusXg: { type: Type.NUMBER, nullable: true },
+            regressionAlert: { type: Type.STRING, nullable: true },
+            avgShotsConceded: { type: Type.NUMBER, nullable: true },
+            avgShotsOnTargetConceded: { type: Type.NUMBER, nullable: true },
+            avgCornersConceded: { type: Type.NUMBER, nullable: true },
+            over05HtPct: { type: Type.NUMBER, nullable: true },
+            lateGoalsScoredPct: { type: Type.NUMBER, nullable: true },
+            lateGoalsConcededPct: { type: Type.NUMBER, nullable: true },
           },
         },
       },
@@ -355,6 +442,10 @@ const matchAnalysisSchema = {
         },
         contextualImpactHome: { type: Type.NUMBER },
         contextualImpactAway: { type: Type.NUMBER },
+        mustWinHome: { type: Type.STRING, nullable: true },
+        mustWinAway: { type: Type.STRING, nullable: true },
+        scheduleCongestionHome: { type: Type.STRING, nullable: true },
+        scheduleCongestionAway: { type: Type.STRING, nullable: true },
       },
       required: ['homeTeamContext', 'awayTeamContext', 'contextualImpactHome', 'contextualImpactAway'],
     },
@@ -501,7 +592,7 @@ export function resolveApiError(error: any, fallbackMessage: string): { status: 
     return {
       status: 429,
       message:
-        'Limite temporário de consultas atingido (429). Aguarde alguns instantes e tente novamente.',
+        'Limite temporário de consultas da IA atingido (429). Aguarde alguns instantes e tente novamente ou verifique sua cota em Settings > Secrets.',
     };
   }
   if (status === 403 || status === 400) {
@@ -574,7 +665,7 @@ Responda EXCLUSIVAMENTE com um JSON válido no formato:
 }
 Não invente confrontos.`;
 
-  const response = await ai.models.generateContent({
+  const response = await generateContentWithRetry(ai, {
     model: 'gemini-4-hydrogen',
     contents: prompt,
     config: {
@@ -662,13 +753,18 @@ export async function analyzeMatchService(params: {
   const ai = getAiClient();
   const todayStr = new Date().toISOString().split('T')[0];
 
-  const searchPrompt = `Você é um analista estatístico de futebol profissional. Data de referência: ${todayStr}.
+  const searchPrompt = `Você é um analista estatístico quantitativo de futebol. Data de referência: ${todayStr}.
 Pesquise na Internet informações ATUALIZADAS e REAIS para o confronto:
 - Mandante (Time A): ${homeTeam}
 - Visitante (Time B): ${awayTeam}
 - Campeonato/Contexto: ${competition || 'Competição principal atual em que ambos atuam'}
 
-REGRA ABSOLUTA: Nunca invente dados, placares ou estatísticas. Se um dado específico (como escanteios, posse de bola ou cartões) não estiver disponível nas fontes encontradas, retorne null nesse campo e registre a ausência em dataWarnings.
+CRITÉRIOS OBRIGATÓRIOS DE ANÁLISE (fuja da fama dos times ou placares enganosos):
+1. Separe o mando de campo real: preencha venueFilteredSummary / venueAvgGoalsScored / venueAvgGoalsConceded filtrando ${homeTeam} APENAS em casa e ${awayTeam} APENAS fora de casa.
+2. Métricas além do placar: pesquise xG e xGA médios (Gols Esperados a favor e sofridos), chutes no alvo cedidos e escanteios, além do padrão de gols por tempo (Over 0.5 HT e gols após 70'). Indique regressionAlert se algum time estiver vencendo com xG baixo e xGA alto.
+3. Contexto e Must-Win: verifique necessidade de vitória (rebaixamento, título/G-4, mata-mata), desfalques-chave (zagueiro/armador), viagens e fadiga por copas no meio de semana.
+
+REGRA ABSOLUTA: Nunca invente dados, placares ou estatísticas. Se um dado específico não estiver disponível nas fontes encontradas, retorne null nesse campo e registre a ausência em dataWarnings.
 
 Responda EXCLUSIVAMENTE com um JSON válido (sem texto antes ou depois) seguindo exatamente esta estrutura em português do Brasil:
 {
@@ -681,12 +777,14 @@ Responda EXCLUSIVAMENTE com um JSON válido (sem texto antes ou depois) seguindo
     "home": {
       "matches": [{ "date": "string|null", "opponent": "string", "venue": "Casa|Fora", "scoreFor": 0, "scoreAgainst": 0, "outcome": "V|E|D", "competition": "string|null" }],
       "wins": 0, "draws": 0, "losses": 0, "goalsScored": 0, "goalsConceded": 0, "avgGoalsScored": 0, "avgGoalsConceded": 0,
-      "homeSummary": "string|null", "awaySummary": "string|null"
+      "homeSummary": "string|null", "awaySummary": "string|null",
+      "venueFilteredSummary": "string|null", "venueMatchesCount": number|null, "venueAvgGoalsScored": number|null, "venueAvgGoalsConceded": number|null
     },
     "away": {
       "matches": [{ "date": "string|null", "opponent": "string", "venue": "Casa|Fora", "scoreFor": 0, "scoreAgainst": 0, "outcome": "V|E|D", "competition": "string|null" }],
       "wins": 0, "draws": 0, "losses": 0, "goalsScored": 0, "goalsConceded": 0, "avgGoalsScored": 0, "avgGoalsConceded": 0,
-      "homeSummary": "string|null", "awaySummary": "string|null"
+      "homeSummary": "string|null", "awaySummary": "string|null",
+      "venueFilteredSummary": "string|null", "venueMatchesCount": number|null, "venueAvgGoalsScored": number|null, "venueAvgGoalsConceded": number|null
     }
   },
   "module2HeadToHead": {
@@ -698,8 +796,8 @@ Responda EXCLUSIVAMENTE com um JSON válido (sem texto antes ou depois) seguindo
     "away": { "position": number|null, "points": number|null, "played": number|null, "wins": number|null, "draws": number|null, "losses": number|null, "goalsFor": number|null, "goalsAgainst": number|null, "goalDifference": number|null, "winPercentage": number|null, "homeRecord": "string|null", "awayRecord": "string|null" }
   },
   "module4Complementary": {
-    "home": { "avgCorners": number|null, "avgCards": number|null, "avgShots": number|null, "avgShotsOnTarget": number|null, "avgPossessionPct": number|null, "bttsPct": number|null, "over15Pct": number|null, "over25Pct": number|null },
-    "away": { "avgCorners": number|null, "avgCards": number|null, "avgShots": number|null, "avgShotsOnTarget": number|null, "avgPossessionPct": number|null, "bttsPct": number|null, "over15Pct": number|null, "over25Pct": number|null }
+    "home": { "avgCorners": number|null, "avgCards": number|null, "avgShots": number|null, "avgShotsOnTarget": number|null, "avgPossessionPct": number|null, "bttsPct": number|null, "over15Pct": number|null, "over25Pct": number|null, "avgXg": number|null, "avgXga": number|null, "goalsMinusXg": number|null, "regressionAlert": "string|null", "avgShotsConceded": number|null, "avgShotsOnTargetConceded": number|null, "avgCornersConceded": number|null, "over05HtPct": number|null, "lateGoalsScoredPct": number|null, "lateGoalsConcededPct": number|null },
+    "away": { "avgCorners": number|null, "avgCards": number|null, "avgShots": number|null, "avgShotsOnTarget": number|null, "avgPossessionPct": number|null, "bttsPct": number|null, "over15Pct": number|null, "over25Pct": number|null, "avgXg": number|null, "avgXga": number|null, "goalsMinusXg": number|null, "regressionAlert": "string|null", "avgShotsConceded": number|null, "avgShotsOnTargetConceded": number|null, "avgCornersConceded": number|null, "over05HtPct": number|null, "lateGoalsScoredPct": number|null, "lateGoalsConcededPct": number|null }
   },
   "module5Context": {
     "homeAdvantageNote": "string|null",
@@ -707,13 +805,17 @@ Responda EXCLUSIVAMENTE com um JSON válido (sem texto antes ou depois) seguindo
     "homeTeamContext": { "absencesAndSuspensions": ["string"], "restDays": number|null, "recentCoachChange": "string|null", "formNote": "string|null" },
     "awayTeamContext": { "absencesAndSuspensions": ["string"], "restDays": number|null, "recentCoachChange": "string|null", "formNote": "string|null" },
     "contextualImpactHome": 0,
-    "contextualImpactAway": 0
+    "contextualImpactAway": 0,
+    "mustWinHome": "string|null",
+    "mustWinAway": "string|null",
+    "scheduleCongestionHome": "string|null",
+    "scheduleCongestionAway": "string|null"
   },
   "dataWarnings": ["string"]
 }
-Nota sobre contextualImpactHome e contextualImpactAway: número conservador entre -0.30 e +0.30 refletindo apenas desfalques, descanso, troca de técnico e importância; use 0 se neutro.`;
+Nota sobre contextualImpactHome e contextualImpactAway: número conservador entre -0.30 e +0.30 refletindo apenas desfalques-chave, fadiga/viagens, must-win, troca de técnico e mando real; use 0 se neutro.`;
 
-  const searchResponse = await ai.models.generateContent({
+  const searchResponse = await generateContentWithRetry(ai, {
     model: 'gemini-4-hydrogen',
     contents: searchPrompt,
     config: {
@@ -729,7 +831,7 @@ Nota sobre contextualImpactHome e contextualImpactAway: número conservador entr
   try {
     parsedRaw = extractJsonBlock<MatchAnalysisData>(rawText);
   } catch {
-    const structuredResponse = await ai.models.generateContent({
+    const structuredResponse = await generateContentWithRetry(ai, {
       model: 'gemini-4-hydrogen',
       contents: `Converta o relatório abaixo para JSON estrito sem inventar números:\n\n${rawText}`,
       config: {
@@ -828,6 +930,835 @@ export async function getSuperCombinedTipService(
   };
 
   return tip;
+}
+
+type AiMarketRecommendationKey =
+  | 'keep'
+  | 'home_win'
+  | 'away_win'
+  | 'home_dc'
+  | 'away_dc'
+  | 'over_15'
+  | 'over_25'
+  | 'under_25'
+  | 'btts_yes'
+  | 'btts_no';
+
+interface AiLegAdjustmentRaw {
+  index: number;
+  championshipContext: string;
+  impactHome: number;
+  impactAway: number;
+  recommendedMarket: AiMarketRecommendationKey;
+  riskLevel: TipRiskLevel;
+  aiRationale: string;
+}
+
+interface AiCompetitionWeightsRaw {
+  recentFormWeight?: number;
+  homeAdvantageMultiplier?: number;
+  standingsMotivationWeight?: number;
+  injuriesRotationWeight?: number;
+  marketCautionFloorPct?: number;
+}
+
+interface AiTipsCalibrationResponseRaw {
+  overallSummary: string;
+  weightAdjustmentReason?: string;
+  competitionWeights?: AiCompetitionWeightsRaw;
+  matches: AiLegAdjustmentRaw[];
+}
+
+const aiTipsCalibrationSchema = {
+  type: Type.OBJECT,
+  properties: {
+    overallSummary: { type: Type.STRING },
+    weightAdjustmentReason: { type: Type.STRING },
+    competitionWeights: {
+      type: Type.OBJECT,
+      properties: {
+        recentFormWeight: { type: Type.NUMBER },
+        homeAdvantageMultiplier: { type: Type.NUMBER },
+        standingsMotivationWeight: { type: Type.NUMBER },
+        injuriesRotationWeight: { type: Type.NUMBER },
+        marketCautionFloorPct: { type: Type.NUMBER },
+      },
+    },
+    matches: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          index: { type: Type.INTEGER },
+          championshipContext: { type: Type.STRING },
+          impactHome: { type: Type.NUMBER },
+          impactAway: { type: Type.NUMBER },
+          recommendedMarket: { type: Type.STRING },
+          riskLevel: { type: Type.STRING },
+          aiRationale: { type: Type.STRING },
+        },
+        required: [
+          'index',
+          'championshipContext',
+          'impactHome',
+          'impactAway',
+          'recommendedMarket',
+          'riskLevel',
+          'aiRationale',
+        ],
+      },
+    },
+  },
+  required: ['overallSummary', 'matches'],
+};
+
+const DEFAULT_COMPETITION_WEIGHTS: CompetitionVariableWeights = {
+  recentFormWeight: 0.35,
+  homeAdvantageMultiplier: 1.08,
+  standingsMotivationWeight: 1.0,
+  injuriesRotationWeight: 1.0,
+  marketCautionFloorPct: 64,
+};
+
+function clampNumber(value: unknown, min: number, max: number, fallback = 0): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function sanitizeCompetitionWeights(
+  raw?: Partial<CompetitionVariableWeights> | AiCompetitionWeightsRaw | null,
+  fallback: CompetitionVariableWeights = DEFAULT_COMPETITION_WEIGHTS
+): CompetitionVariableWeights {
+  return {
+    recentFormWeight: Number(
+      clampNumber(raw?.recentFormWeight, 0.15, 0.55, fallback.recentFormWeight).toFixed(2)
+    ),
+    homeAdvantageMultiplier: Number(
+      clampNumber(
+        raw?.homeAdvantageMultiplier,
+        1.0,
+        1.25,
+        fallback.homeAdvantageMultiplier
+      ).toFixed(2)
+    ),
+    standingsMotivationWeight: Number(
+      clampNumber(
+        raw?.standingsMotivationWeight,
+        0.5,
+        1.5,
+        fallback.standingsMotivationWeight
+      ).toFixed(2)
+    ),
+    injuriesRotationWeight: Number(
+      clampNumber(
+        raw?.injuriesRotationWeight,
+        0.5,
+        1.5,
+        fallback.injuriesRotationWeight
+      ).toFixed(2)
+    ),
+    marketCautionFloorPct: Math.round(
+      clampNumber(raw?.marketCautionFloorPct, 50, 72, fallback.marketCautionFloorPct)
+    ),
+  };
+}
+
+function formatFeedbackRatingLabel(rating?: TipAccuracyFeedbackRating | null): string {
+  switch (rating) {
+    case 'accurate':
+      return 'Dicas anteriores foram precisas (manter equilíbrio atual)';
+    case 'overestimated':
+      return 'Dicas anteriores foram otimistas demais (exageraram na confiança / vitória seca)';
+    case 'underestimated':
+      return 'Dicas anteriores foram conservadoras demais (subestimaram favoritos ou gols)';
+    case 'high_goals_miss':
+      return 'Erros frequentes em mercados de gols (Over/BTTS não bateu como previsto)';
+    case 'upsets_heavy':
+      return 'Competição com muitas zebras / empates (mando de campo e favoritismo falharam)';
+    default:
+      return 'Sem avaliação manual recente do usuário';
+  }
+}
+
+function buildFeedbackCacheKey(feedback?: TipCalibrationFeedbackPayload): string {
+  if (!feedback) return 'nofb';
+  const w = sanitizeCompetitionWeights(feedback.preferredWeights);
+  const hs = feedback.historicalStats;
+  return [
+    feedback.rating || 'none',
+    String(feedback.note || '').trim().slice(0, 60),
+    w.recentFormWeight,
+    w.homeAdvantageMultiplier,
+    w.standingsMotivationWeight,
+    w.injuriesRotationWeight,
+    w.marketCautionFloorPct,
+    hs?.wonLegs ?? 0,
+    hs?.lostLegs ?? 0,
+    hs?.competitionWonLegs ?? 0,
+    hs?.competitionLostLegs ?? 0,
+  ].join('|');
+}
+
+function sanitizeRiskLevel(raw: unknown): TipRiskLevel {
+  const s = String(raw || '').toLowerCase().trim();
+  if (s === 'alto' || s === 'high') return 'alto';
+  if (s === 'moderado' || s === 'medio' || s === 'medium') return 'moderado';
+  return 'baixo';
+}
+
+function sanitizeMarketRecKey(raw: unknown): AiMarketRecommendationKey {
+  const s = String(raw || '').toLowerCase().trim();
+  const valid: AiMarketRecommendationKey[] = [
+    'keep',
+    'home_win',
+    'away_win',
+    'home_dc',
+    'away_dc',
+    'over_15',
+    'over_25',
+    'under_25',
+    'btts_yes',
+    'btts_no',
+  ];
+  return valid.includes(s as AiMarketRecommendationKey)
+    ? (s as AiMarketRecommendationKey)
+    : 'keep';
+}
+
+function resolveMarketFromPoissonSnapshot(
+  recKey: AiMarketRecommendationKey,
+  leg: SerieAMultipleLeg,
+  snap: PoissonMarketsSnapshot,
+  cautionFloorPct = 64
+): { marketLabel: string; probabilityPct: number } {
+  const normMarket = leg.marketLabel.toLowerCase();
+
+  const inferKeepFromLabel = (): { marketLabel: string; probabilityPct: number } => {
+    if (normMarket.includes('dupla chance')) {
+      const isHome = normMarket.includes(leg.homeTeam.toLowerCase());
+      return {
+        marketLabel: leg.marketLabel,
+        probabilityPct: isHome ? snap.homeDoubleChancePct : snap.awayDoubleChancePct,
+      };
+    }
+    if (normMarket.includes('vitória')) {
+      const isHome = normMarket.includes(leg.homeTeam.toLowerCase());
+      return {
+        marketLabel: leg.marketLabel,
+        probabilityPct: isHome ? snap.homeWinPct : snap.awayWinPct,
+      };
+    }
+    if (normMarket.includes('mais de 2,5')) {
+      return { marketLabel: leg.marketLabel, probabilityPct: snap.over25Pct };
+    }
+    if (normMarket.includes('menos de 2,5')) {
+      return { marketLabel: leg.marketLabel, probabilityPct: snap.under25Pct };
+    }
+    if (normMarket.includes('menos de 3,5')) {
+      return { marketLabel: leg.marketLabel, probabilityPct: snap.under35Pct };
+    }
+    if (normMarket.includes('mais de 1,5')) {
+      return { marketLabel: leg.marketLabel, probabilityPct: snap.over15Pct };
+    }
+    if (normMarket.includes('ambas marcam: sim')) {
+      return { marketLabel: leg.marketLabel, probabilityPct: snap.bttsPct };
+    }
+    if (normMarket.includes('ambas marcam: não')) {
+      return { marketLabel: leg.marketLabel, probabilityPct: snap.bttsNoPct };
+    }
+    // Non-Poisson markets (e.g. cards / corners) retain original label & baseline probability
+    return {
+      marketLabel: leg.marketLabel,
+      probabilityPct: leg.probabilityPct,
+    };
+  };
+
+  if (recKey === 'keep') {
+    const kept = inferKeepFromLabel();
+    if (
+      cautionFloorPct >= 55 &&
+      kept.probabilityPct < cautionFloorPct &&
+      (normMarket.includes('vitória') ||
+        normMarket.includes('mais de 2,5') ||
+        normMarket.includes('ambas marcam'))
+    ) {
+      const safestCandidates = [
+        {
+          marketLabel: `Dupla chance: ${leg.homeTeam} ou Empate`,
+          probabilityPct: snap.homeDoubleChancePct,
+        },
+        {
+          marketLabel: `Dupla chance: ${leg.awayTeam} ou Empate`,
+          probabilityPct: snap.awayDoubleChancePct,
+        },
+        {
+          marketLabel: 'Mais de 1,5 gols',
+          probabilityPct: snap.over15Pct,
+        },
+        {
+          marketLabel: 'Menos de 3,5 gols',
+          probabilityPct: snap.under35Pct,
+        },
+      ].sort((a, b) => b.probabilityPct - a.probabilityPct);
+
+      if (safestCandidates[0].probabilityPct >= Math.max(66, cautionFloorPct)) {
+        return safestCandidates[0];
+      }
+    }
+    return kept;
+  }
+
+  let candidate: { marketLabel: string; probabilityPct: number };
+  switch (recKey) {
+    case 'home_win':
+      candidate = {
+        marketLabel: `Vitória ${leg.homeTeam}`,
+        probabilityPct: snap.homeWinPct,
+      };
+      break;
+    case 'away_win':
+      candidate = {
+        marketLabel: `Vitória ${leg.awayTeam}`,
+        probabilityPct: snap.awayWinPct,
+      };
+      break;
+    case 'home_dc':
+      candidate = {
+        marketLabel: `Dupla chance: ${leg.homeTeam} ou Empate`,
+        probabilityPct: snap.homeDoubleChancePct,
+      };
+      break;
+    case 'away_dc':
+      candidate = {
+        marketLabel: `Dupla chance: ${leg.awayTeam} ou Empate`,
+        probabilityPct: snap.awayDoubleChancePct,
+      };
+      break;
+    case 'over_15':
+      candidate = {
+        marketLabel: 'Mais de 1,5 gols',
+        probabilityPct: snap.over15Pct,
+      };
+      break;
+    case 'over_25':
+      candidate = {
+        marketLabel: 'Mais de 2,5 gols',
+        probabilityPct: snap.over25Pct,
+      };
+      break;
+    case 'under_25':
+      candidate = {
+        marketLabel: 'Menos de 2,5 gols',
+        probabilityPct: snap.under25Pct,
+      };
+      break;
+    case 'btts_yes':
+      candidate = {
+        marketLabel: 'Ambas marcam: Sim',
+        probabilityPct: snap.bttsPct,
+      };
+      break;
+    case 'btts_no':
+      candidate = {
+        marketLabel: 'Ambas marcam: Não',
+        probabilityPct: snap.bttsNoPct,
+      };
+      break;
+  }
+
+  // Guard against overly risky picks below the competition caution floor
+  if (candidate.probabilityPct < cautionFloorPct) {
+    const safestCandidates = [
+      {
+        marketLabel: `Dupla chance: ${leg.homeTeam} ou Empate`,
+        probabilityPct: snap.homeDoubleChancePct,
+      },
+      {
+        marketLabel: `Dupla chance: ${leg.awayTeam} ou Empate`,
+        probabilityPct: snap.awayDoubleChancePct,
+      },
+      {
+        marketLabel: 'Mais de 1,5 gols',
+        probabilityPct: snap.over15Pct,
+      },
+    ].sort((a, b) => b.probabilityPct - a.probabilityPct);
+
+    if (safestCandidates[0].probabilityPct >= Math.max(64, cautionFloorPct)) {
+      return safestCandidates[0];
+    }
+    const kept = inferKeepFromLabel();
+    if (kept.probabilityPct > candidate.probabilityPct) {
+      return kept;
+    }
+  }
+
+  return candidate;
+}
+
+async function runAiChampionshipCalibration(params: {
+  scopeLabel: string;
+  legs: SerieAMultipleLeg[];
+  allowMarketSwitch: boolean;
+  feedback?: TipCalibrationFeedbackPayload;
+}): Promise<{
+  calibratedLegs: SerieAMultipleLeg[];
+  overallSummary: string;
+  sources: GroundingSource[];
+  updatedAt: string;
+  appliedCompetitionWeights: CompetitionVariableWeights;
+  weightAdjustmentReason?: string;
+}> {
+  const ai = getAiClient();
+  const todayBr = new Intl.DateTimeFormat('pt-BR', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+    timeZone: 'America/Sao_Paulo',
+  }).format(new Date());
+
+  const initialWeights = sanitizeCompetitionWeights(params.feedback?.preferredWeights);
+
+  const matchesBrief = params.legs
+    .map((leg, idx) => {
+      const ctx = getMultipleMatchContextForAi(
+        leg.leagueSlug,
+        leg.eventId,
+        leg.homeTeam,
+        leg.awayTeam
+      );
+      const standingsText = ctx
+        ? `Tabela: ${leg.homeTeam} (${
+            ctx.module3Standings.home.position
+              ? `${ctx.module3Standings.home.position}º`
+              : 'N/D'
+          }, ${ctx.module3Standings.home.points ?? 'N/D'} pts, ${
+            ctx.module3Standings.home.played ?? 'N/D'
+          }J) vs ${leg.awayTeam} (${
+            ctx.module3Standings.away.position
+              ? `${ctx.module3Standings.away.position}º`
+              : 'N/D'
+          }, ${ctx.module3Standings.away.points ?? 'N/D'} pts, ${
+            ctx.module3Standings.away.played ?? 'N/D'
+          }J). Últimos 5 jogos: Casa ${ctx.module1LastFive.home.wins}V-${ctx.module1LastFive.home.draws}E-${ctx.module1LastFive.home.losses}D | Visitante ${ctx.module1LastFive.away.wins}V-${ctx.module1LastFive.away.draws}E-${ctx.module1LastFive.away.losses}D.`
+        : 'Tabela base estimada pelo histórico recente da temporada.';
+
+      const venueText = ctx
+        ? `Mando filtrado: Mandante em casa (${ctx.module1LastFive.home.venueFilteredSummary || ctx.module1LastFive.home.homeSummary || 'N/D'}) vs Visitante fora (${ctx.module1LastFive.away.venueFilteredSummary || ctx.module1LastFive.away.awaySummary || 'N/D'}).`
+        : '';
+      const restText = ctx
+        ? `Descanso: ${ctx.module5Context.homeTeamContext.restDays ?? 'N/D'}d vs ${ctx.module5Context.awayTeamContext.restDays ?? 'N/D'}d.`
+        : '';
+
+      return `[#${idx}] ${leg.homeTeam} x ${leg.awayTeam}
+- Competição: ${leg.competition || params.scopeLabel} | Horário: ${leg.dateLabel}
+- Base estatística: ${standingsText} ${venueText} ${restText}
+- Sugestão Poisson atual: "${leg.marketLabel}" (${leg.probabilityPct}%, xG ${leg.expectedGoalsHome.toFixed(
+        2
+      )} x ${leg.expectedGoalsAway.toFixed(2)})`;
+    })
+    .join('\n\n');
+
+  let feedbackSection = '';
+  if (params.feedback) {
+    const hs = params.feedback.historicalStats;
+    const weakMarketsText =
+      hs.weakMarkets.length > 0
+        ? hs.weakMarkets
+            .map(
+              (m) =>
+                `${m.marketType}: ${m.won}V-${m.lost}D (${m.hitRatePct}% acerto)`
+            )
+            .join('; ')
+        : 'Sem histórico negativo específico por mercado ainda.';
+
+    feedbackSection = `
+FEEDBACK DO USUÁRIO E PRECISÃO HISTÓRICA PARA "${params.feedback.competitionLabel}" (${params.feedback.leagueSlug}):
+- Percepção do usuário sobre dicas anteriores: ${formatFeedbackRatingLabel(params.feedback.rating)}
+${params.feedback.note ? `- Observação explícita do usuário: "${params.feedback.note}"` : ''}
+- Histórico na competição: ${hs.competitionWonLegs} seleções certas / ${hs.competitionLostLegs} erradas (${hs.competitionHitRatePct !== null ? `${hs.competitionHitRatePct}% de acerto` : 'sem histórico encerrado'}).
+- Histórico geral do usuário: ${hs.wonLegs} certas / ${hs.lostLegs} erradas (${hs.hitRatePct !== null ? `${hs.hitRatePct}%` : 'sem amostras'}).
+- Desempenho por tipo de mercado: ${weakMarketsText}
+- Pesos atuais configurados para esta competição:
+  * recentFormWeight (peso últimos 5 jogos, 0.15 a 0.55): ${initialWeights.recentFormWeight}
+  * homeAdvantageMultiplier (fator casa, 1.00 a 1.25): ${initialWeights.homeAdvantageMultiplier}
+  * standingsMotivationWeight (peso tabela/motivação, 0.50 a 1.50): ${initialWeights.standingsMotivationWeight}
+  * injuriesRotationWeight (peso desfalques/poupança, 0.50 a 1.50): ${initialWeights.injuriesRotationWeight}
+  * marketCautionFloorPct (piso de segurança antes de proteger mercado, 50 a 72%): ${initialWeights.marketCautionFloorPct}%
+
+Com base nesse feedback e na natureza desta competição, retorne "competitionWeights" ajustando esses pesos para corrigir desvios anteriores (por exemplo: se houver muitas zebras ou otimismo excessivo, reduza homeAdvantageMultiplier ou eleve marketCautionFloorPct; se a forma recente estiver pesando pouco/muito, ajuste recentFormWeight; se copas/poupança estiverem causando erros, eleve injuriesRotationWeight).
+`;
+  }
+
+  const marketRule = params.allowMarketSwitch
+    ? `Para "recommendedMarket", escolha APENAS uma destas chaves para minimizar risco de erro conforme o contexto do campeonato:
+"keep" (mantém o mercado atual recalibrado), "home_win", "away_win", "home_dc" (Dupla chance mandante), "away_dc" (Dupla chance visitante), "over_15", "over_25", "under_25", "btts_yes", "btts_no".
+Se o mercado atual for vitória seca arriscada diante de poupança de elenco, regressão de xG, clássico equilibrado ou histórico recente de erros do usuário, prefira proteger com "home_dc", "away_dc", "over_15" ou "under_25".`
+    : `Para "recommendedMarket", use "keep" para manter o mercado especializado quando for cartões/escanteios, ou troque apenas entre "home_win", "away_win", "home_dc", "away_dc", "over_15", "over_25", "under_25", "btts_yes", "btts_no" se a situação do campeonato indicar risco alto no palpite atual.`;
+
+  const prompt = `Você é um analista sênior quantitativo de futebol. Data/hora atual (Brasília): ${todayBr}.
+Escopo das dicas: ${params.scopeLabel}.
+${feedbackSection}
+DIRETRIZ PRINCIPAL: Compare a probabilidade real do evento com o valor implícito das odds, fugindo de palpites baseados apenas na fama dos clubes ou em placares recentes enganosos.
+Pesquise na web (Google Search) a SITUAÇÃO ATUAL de cada confronto e campeonato aplicando os 2 pilares abaixo:
+1. Métricas Estatísticas Avançadas (Além do Placar):
+   - Gols Esperados (xG e xGA): identifique clubes que venceram recentemente com baixa criação (xG baixo e xGA alto) e tendem a regredir.
+   - Padrão de gols por tempo (1º Tempo / Over 0.5 HT vs gols após 70' por fadiga) e volume de finalizações/escanteios cedidos fora de casa.
+2. Contexto e Motivação (Must-Win):
+   - Necessidade de vitória: luta contra rebaixamento, briga por título/G-4 ou reversão em mata-mata (exposição tática eleva gols/cartões).
+   - Desfalques e calendário: ausência de zagueiro titular ou principal armador, viagens longas e poupança de titulares por copas no meio de semana.
+   - Mando de campo real: avalie o mandante estritamente em casa e o visitante estritamente fora.
+
+Partidas:
+${matchesBrief}
+
+REGRAS ESTRITAS:
+1. Baseie-se em fatos atuais da web sobre o momento do campeonato, xG/desempenho real, desfalques e calendário dos clubes.
+2. "impactHome" e "impactAway" devem ser números conservadores entre -0.25 e +0.25 representando ajuste na expectativa de gols pelo contexto real (0 se neutro).
+3. ${marketRule}
+4. "riskLevel": "baixo", "moderado" ou "alto".
+5. Responda EXCLUSIVAMENTE com um JSON válido no formato:
+{
+  "overallSummary": "Resumo em 1 ou 2 frases em português sobre a situação atual dos campeonatos analisados e ajustes feitos para reduzir risco.",
+  "weightAdjustmentReason": "Explicação curta (máx 160 chars) do ajuste nos pesos das variáveis desta competição com base no feedback.",
+  "competitionWeights": {
+    "recentFormWeight": ${initialWeights.recentFormWeight},
+    "homeAdvantageMultiplier": ${initialWeights.homeAdvantageMultiplier},
+    "standingsMotivationWeight": ${initialWeights.standingsMotivationWeight},
+    "injuriesRotationWeight": ${initialWeights.injuriesRotationWeight},
+    "marketCautionFloorPct": ${initialWeights.marketCautionFloorPct}
+  },
+  "matches": [
+    {
+      "index": 0,
+      "championshipContext": "Resumo curto (máx 90 chars) da situação atual do campeonato/elenco",
+      "impactHome": 0,
+      "impactAway": 0,
+      "recommendedMarket": "keep",
+      "riskLevel": "baixo",
+      "aiRationale": "Explicação objetiva em português (máx 180 chars) de como o contexto do campeonato afeta a aposta e reduz erros."
+    }
+  ]
+}`;
+
+  const searchResponse = await generateContentWithRetry(ai, {
+    model: 'gemini-4-hydrogen',
+    contents: prompt,
+    config: {
+      tools: [{ googleSearch: {} }],
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    },
+  });
+
+  const sources = extractGroundingSources(searchResponse);
+  const rawText = searchResponse.text ?? '';
+
+  let parsed: AiTipsCalibrationResponseRaw;
+  try {
+    parsed = extractJsonBlock<AiTipsCalibrationResponseRaw>(rawText);
+  } catch {
+    const structuredResponse = await generateContentWithRetry(ai, {
+      model: 'gemini-4-hydrogen',
+      contents: `Converta o relatório abaixo para JSON estrito sem inventar confrontos:\n\n${rawText}`,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: aiTipsCalibrationSchema,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+    parsed = JSON.parse(
+      (structuredResponse.text ?? '{"overallSummary":"","matches":[]}').trim()
+    ) as AiTipsCalibrationResponseRaw;
+  }
+
+  const appliedCompetitionWeights = sanitizeCompetitionWeights(
+    parsed?.competitionWeights,
+    initialWeights
+  );
+
+  // Scale contextual impact by competition-specific standings & injuries weights
+  const contextImpactScale = clampNumber(
+    (appliedCompetitionWeights.standingsMotivationWeight +
+      appliedCompetitionWeights.injuriesRotationWeight) /
+      2,
+    0.6,
+    1.4,
+    1.0
+  );
+
+  const adjByIndex = new Map<number, AiLegAdjustmentRaw>();
+  for (const row of Array.isArray(parsed?.matches) ? parsed.matches : []) {
+    if (typeof row?.index === 'number' && Number.isInteger(row.index)) {
+      adjByIndex.set(row.index, row);
+    }
+  }
+
+  const calibratedLegs: SerieAMultipleLeg[] = params.legs.map((leg, idx) => {
+    const adj = adjByIndex.get(idx);
+    const impactHome = adj
+      ? clampNumber(adj.impactHome * contextImpactScale, -0.32, 0.32, 0)
+      : 0;
+    const impactAway = adj
+      ? clampNumber(adj.impactAway * contextImpactScale, -0.32, 0.32, 0)
+      : 0;
+
+    const ctx = getMultipleMatchContextForAi(
+      leg.leagueSlug,
+      leg.eventId,
+      leg.homeTeam,
+      leg.awayTeam
+    );
+
+    let snap: PoissonMarketsSnapshot;
+    if (ctx) {
+      const baseH = ctx.module5Context.contextualImpactHome ?? 0;
+      const baseA = ctx.module5Context.contextualImpactAway ?? 0;
+      const poisson = calculatePoissonModel(
+        ctx,
+        {
+          recentFormWeight: appliedCompetitionWeights.recentFormWeight,
+          homeAdvantageMultiplier: appliedCompetitionWeights.homeAdvantageMultiplier,
+        },
+        {
+          homeDelta: clampNumber(baseH + impactHome, -0.38, 0.38, 0),
+          awayDelta: clampNumber(baseA + impactAway, -0.38, 0.38, 0),
+        }
+      );
+      const fromLambdas = computePoissonMarketsFromLambdas(
+        poisson.expectedGoalsHome,
+        poisson.expectedGoalsAway
+      );
+      snap = {
+        expectedGoalsHome: poisson.expectedGoalsHome,
+        expectedGoalsAway: poisson.expectedGoalsAway,
+        homeWinPct: poisson.homeWinPct,
+        drawPct: poisson.drawPct,
+        awayWinPct: poisson.awayWinPct,
+        homeDoubleChancePct: Math.min(97, poisson.homeWinPct + poisson.drawPct),
+        awayDoubleChancePct: Math.min(97, poisson.awayWinPct + poisson.drawPct),
+        over15Pct: poisson.over15Pct,
+        over25Pct: poisson.over25Pct,
+        under25Pct: Math.max(2, 100 - poisson.over25Pct),
+        under35Pct: fromLambdas.under35Pct,
+        bttsPct: poisson.bttsPct,
+        bttsNoPct: Math.max(5, 100 - poisson.bttsPct),
+      };
+    } else {
+      const homeAdvRatio = appliedCompetitionWeights.homeAdvantageMultiplier / 1.12;
+      snap = computePoissonMarketsFromLambdas(
+        leg.expectedGoalsHome * homeAdvRatio + impactHome,
+        leg.expectedGoalsAway / Math.max(0.92, homeAdvRatio) + impactAway
+      );
+    }
+
+    const recKey = sanitizeMarketRecKey(adj?.recommendedMarket);
+    const resolved = resolveMarketFromPoissonSnapshot(
+      recKey,
+      leg,
+      snap,
+      appliedCompetitionWeights.marketCautionFloorPct
+    );
+
+    const originalMarketLabel = leg.originalMarketLabel ?? leg.marketLabel;
+    const originalProbabilityPct = leg.originalProbabilityPct ?? leg.probabilityPct;
+    const shift = resolved.probabilityPct - originalProbabilityPct;
+
+    return {
+      ...leg,
+      marketLabel: resolved.marketLabel,
+      probabilityPct: resolved.probabilityPct,
+      expectedGoalsHome: snap.expectedGoalsHome,
+      expectedGoalsAway: snap.expectedGoalsAway,
+      rationale:
+        String(adj?.aiRationale || '').trim().slice(0, 240) || leg.rationale,
+      aiCalibrated: true,
+      championshipContext:
+        String(adj?.championshipContext || '').trim().slice(0, 120) ||
+        `Contexto atual verificado em ${leg.competition || params.scopeLabel}.`,
+      riskLevel: sanitizeRiskLevel(adj?.riskLevel),
+      originalMarketLabel,
+      originalProbabilityPct,
+      aiConfidenceShiftPct: shift,
+    };
+  });
+
+  return {
+    calibratedLegs,
+    overallSummary:
+      String(parsed?.overallSummary || '').trim() ||
+      'Probabilidades recalibradas pela IA considerando posição na tabela, feedback anterior e risco atual dos campeonatos.',
+    sources,
+    updatedAt: new Date().toISOString(),
+    appliedCompetitionWeights,
+    weightAdjustmentReason: String(parsed?.weightAdjustmentReason || '').trim().slice(0, 220) || undefined,
+  };
+}
+
+export async function calibrateMultipleTipWithAiService(
+  tip: SerieAMultipleTip,
+  forceRefresh = false,
+  feedback?: TipCalibrationFeedbackPayload
+): Promise<SerieAMultipleTip> {
+  if (!tip || !Array.isArray(tip.legs) || tip.legs.length === 0) {
+    throw new Error('Dica sem confrontos disponíveis para calibração por IA.');
+  }
+
+  const signature = [
+    tip.leagueSlug || 'today',
+    tip.dayFilter || (tip.onlyToday ? 'today' : 'all'),
+    buildFeedbackCacheKey(feedback),
+    ...tip.legs.map((l) => `${l.homeTeam}|${l.awayTeam}|${l.originalMarketLabel || l.marketLabel}`),
+  ].join('::');
+
+  const cached = aiCalibratedMultipleCache.get(signature);
+  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+    return cached.tip;
+  }
+
+  const pending = inFlightAiMultiple.get(signature);
+  if (!forceRefresh && pending) {
+    return pending;
+  }
+
+  const job = (async () => {
+    const {
+      calibratedLegs,
+      overallSummary,
+      sources,
+      updatedAt,
+      appliedCompetitionWeights,
+      weightAdjustmentReason,
+    } = await runAiChampionshipCalibration({
+      scopeLabel: tip.competition,
+      legs: tip.legs,
+      allowMarketSwitch: true,
+      feedback,
+    });
+
+    const combinedProduct = calibratedLegs.reduce(
+      (acc, leg) => acc * (leg.probabilityPct / 100),
+      1
+    );
+    const rawCombinedPct = combinedProduct * 100;
+    const combinedProbabilityPct =
+      rawCombinedPct >= 1
+        ? Math.round(rawCombinedPct)
+        : Math.max(0.1, Number(rawCombinedPct.toFixed(1)));
+    const fairOddEstimate = Number(
+      (1 / Math.max(0.0001, combinedProduct)).toFixed(2)
+    );
+
+    const calibratedTip: SerieAMultipleTip = {
+      ...tip,
+      legs: calibratedLegs,
+      combinedProbabilityPct,
+      fairOddEstimate,
+      aiEnhanced: true,
+      aiSummary: overallSummary,
+      aiUpdatedAt: updatedAt,
+      aiSources: sources,
+      appliedCompetitionWeights,
+      aiWeightAdjustmentReason: weightAdjustmentReason,
+    };
+
+    aiCalibratedMultipleCache.set(signature, {
+      tip: calibratedTip,
+      expiresAt: Date.now() + AI_TIPS_TTL_MS,
+    });
+
+    return calibratedTip;
+  })().finally(() => {
+    inFlightAiMultiple.delete(signature);
+  });
+
+  inFlightAiMultiple.set(signature, job);
+  return job;
+}
+
+export async function calibrateSuperCombinedTipWithAiService(
+  tip: SuperCombinedTip,
+  forceRefresh = false
+): Promise<SuperCombinedTip> {
+  if (!tip || !Array.isArray(tip.multiMatchLegs) || tip.multiMatchLegs.length === 0) {
+    throw new Error('Super Dica sem confrontos disponíveis para calibração por IA.');
+  }
+
+  const signature = tip.multiMatchLegs
+    .map((l) => `${l.homeTeam}|${l.awayTeam}|${l.originalMarketLabel || l.marketLabel}`)
+    .join('||');
+
+  const cached = aiCalibratedSuperCache.get(signature);
+  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+    return cached.tip;
+  }
+
+  const pendingSuper = inFlightAiSuper.get(signature);
+  if (!forceRefresh && pendingSuper) {
+    return pendingSuper;
+  }
+
+  const job = (async () => {
+    const { calibratedLegs, overallSummary, sources, updatedAt } =
+      await runAiChampionshipCalibration({
+        scopeLabel: tip.scopeLabel,
+        legs: tip.multiMatchLegs,
+        allowMarketSwitch: true,
+      });
+
+    const updatedMultiLegs: SuperCombinedLeg[] = tip.multiMatchLegs.map(
+      (orig, idx) => {
+        const cal = calibratedLegs[idx];
+        const nextFairOdd = Number(
+          (100 / Math.max(1, Math.min(98, cal.probabilityPct))).toFixed(2)
+        );
+        return {
+          ...orig,
+          ...cal,
+          fairOdd: nextFairOdd,
+        };
+      }
+    );
+
+  const combinedProduct = updatedMultiLegs.reduce(
+    (acc, leg) => acc * (leg.probabilityPct / 100),
+    1
+  );
+  const rawCombinedPct = combinedProduct * 100;
+  const multiMatchCombinedPct =
+    rawCombinedPct >= 1
+      ? Math.round(rawCombinedPct)
+      : Math.max(0.1, Number(rawCombinedPct.toFixed(1)));
+  const multiMatchAvgPct = Math.round(
+    updatedMultiLegs.reduce((acc, l) => acc + l.probabilityPct, 0) /
+      Math.max(1, updatedMultiLegs.length)
+  );
+  const multiMatchFairOdd = Number(
+    (1 / Math.max(0.0001, combinedProduct)).toFixed(2)
+  );
+
+  const calibratedSuper: SuperCombinedTip = {
+    ...tip,
+    multiMatchLegs: updatedMultiLegs,
+    multiMatchCombinedPct,
+    multiMatchAvgPct,
+    multiMatchFairOdd,
+    aiEnhanced: true,
+    aiSummary: overallSummary,
+    aiUpdatedAt: updatedAt,
+    aiSources: sources,
+  };
+
+    aiCalibratedSuperCache.set(signature, {
+      tip: calibratedSuper,
+      expiresAt: Date.now() + AI_TIPS_TTL_MS,
+    });
+
+    return calibratedSuper;
+  })().finally(() => {
+    inFlightAiSuper.delete(signature);
+  });
+
+  inFlightAiSuper.set(signature, job);
+  return job;
 }
 
 export async function checkMultipleResultsService(

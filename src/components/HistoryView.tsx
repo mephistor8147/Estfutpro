@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
@@ -12,10 +12,12 @@ import {
   Flame,
   ImagePlus,
   Loader2,
+  Lock,
   LogIn,
   RefreshCw,
   Share2,
   Trash2,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -26,11 +28,13 @@ import {
   generateAnalysisResultPng,
   generateMultipleResultPng,
 } from '../lib/shareMultipleImage.ts';
+import { evaluateSlipCashOut } from '../lib/sportsbookEngine.ts';
 import { BetSlipUploadModal } from './BetSlipUploadModal.tsx';
 import { CompetitionFlag } from './CompetitionFlag.tsx';
 import { MiniPitch } from './MiniPitch.tsx';
 import { TeamCrest } from './TeamCrest.tsx';
 import type {
+  DailyBetOddsMatch,
   MultipleHistoryItem,
   MultipleHistoryLeg,
   MultipleLegStatus,
@@ -41,6 +45,7 @@ import type {
 interface HistoryViewProps {
   history: PredictionHistoryItem[];
   multipleHistory: MultipleHistoryItem[];
+  dailyBetsMatches?: DailyBetOddsMatch[];
   initialSection?: 'multiple' | 'analysis';
   isCheckingMultipleResults: boolean;
   multipleCheckMessage: string | null;
@@ -57,6 +62,7 @@ interface HistoryViewProps {
     status: MultipleLegStatus
   ) => void;
   onResolveMultipleTip: (itemId: string, status: MultipleTipStatus) => void;
+  onCashOutSlip: (itemId: string, cashOutAmount: number) => void;
   onDeleteMultipleItem: (itemId: string) => void;
   onCheckMultipleResults: () => void;
   onImportBetSlip: (item: MultipleHistoryItem) => void;
@@ -205,6 +211,7 @@ function getLiveLegPartialSignal(
 export const HistoryView: React.FC<HistoryViewProps> = ({
   history,
   multipleHistory,
+  dailyBetsMatches,
   initialSection = 'multiple',
   isCheckingMultipleResults,
   multipleCheckMessage,
@@ -217,14 +224,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onLoadSnapshot,
   onUpdateMultipleLegStatus,
   onResolveMultipleTip,
+  onCashOutSlip,
   onDeleteMultipleItem,
   onCheckMultipleResults,
   onImportBetSlip,
 }) => {
   const [section, setSection] = useState<'multiple' | 'analysis'>(initialSection);
   const [multipleFilter, setMultipleFilter] = useState<
-    'all' | 'won' | 'lost' | 'pending'
+    'all' | 'won' | 'lost' | 'cashed_out' | 'pending'
   >('all');
+  const [confirmingCashOutId, setConfirmingCashOutId] = useState<string | null>(
+    null
+  );
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -247,13 +258,26 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     setSection(initialSection);
   }, [initialSection]);
 
+  const liveMatchesByEventId = useMemo(() => {
+    const map = new Map<string, DailyBetOddsMatch>();
+    for (const m of dailyBetsMatches || []) {
+      map.set(m.eventId, m);
+    }
+    return map;
+  }, [dailyBetsMatches]);
+
   // Metrics for Dicas quentes (Multiple History)
   const multipleWonCount = multipleHistory.filter((m) => m.status === 'won').length;
   const multipleLostCount = multipleHistory.filter((m) => m.status === 'lost').length;
+  const multipleCashedOutCount = multipleHistory.filter(
+    (m) => m.status === 'cashed_out'
+  ).length;
   const multiplePendingCount = multipleHistory.filter(
     (m) => m.status === 'pending'
   ).length;
   const multipleResolvedCount = multipleWonCount + multipleLostCount;
+  const multipleSettledCount =
+    multipleWonCount + multipleLostCount + multipleCashedOutCount;
   const multipleHitRatePct =
     multipleResolvedCount > 0
       ? Math.round((multipleWonCount / multipleResolvedCount) * 100)
@@ -265,6 +289,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }
     if (item.status === 'lost') {
       return acc - item.stake;
+    }
+    if (item.status === 'cashed_out') {
+      return acc + ((item.cashedOutAmount ?? 0) - item.stake);
     }
     return acc;
   }, 0);
@@ -702,14 +729,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 </div>
                 <div
                   className={`font-display text-2xl font-bold tabular-nums mt-0.5 ${
-                    multipleResolvedCount === 0
+                    multipleSettledCount === 0
                       ? 'text-slate-900 dark:text-slate-100'
                       : multipleNetBalance >= 0
                         ? 'text-emerald-700 dark:text-emerald-400'
                         : 'text-rose-700 dark:text-rose-400'
                   }`}
                 >
-                  {multipleResolvedCount === 0
+                  {multipleSettledCount === 0
                     ? '—'
                     : `${multipleNetBalance >= 0 ? '+' : '-'}${formatBrlCurrency(
                         Math.abs(multipleNetBalance)
@@ -725,6 +752,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     { id: 'all', label: `Todas (${multipleHistory.length})` },
                     { id: 'won', label: `Acertos (${multipleWonCount})` },
                     { id: 'lost', label: `Perdas (${multipleLostCount})` },
+                    { id: 'cashed_out', label: `Cash-Out (${multipleCashedOutCount})` },
                     { id: 'pending', label: `Pendentes (${multiplePendingCount})` },
                   ] as const
                 ).map((tab) => (
@@ -786,7 +814,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     ? item.potentialReturn - item.stake
                     : item.status === 'lost'
                       ? -item.stake
-                      : 0;
+                      : item.status === 'cashed_out'
+                        ? (item.cashedOutAmount ?? 0) - item.stake
+                        : 0;
+
+                const cashOutOffer =
+                  item.status === 'pending'
+                    ? evaluateSlipCashOut(item, liveMatchesByEventId)
+                    : null;
+                const isConfirmingCashOut = confirmingCashOutId === item.id;
 
                 return (
                   <article
@@ -807,7 +843,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           </div>
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                          {item.legs.length} {item.legs.length === 1 ? 'jogo' : 'jogos'}
+                          {item.betType === 'sgp' ? 'Criar Aposta (SGP) · ' : ''}
+                          {item.legs.length} {item.legs.length === 1 ? 'seleção' : 'seleções'}
                           {item.combinedProbabilityPct > 0 && (
                             <>
                               {' '}
@@ -845,13 +882,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : item.status === 'lost'
                                 ? 'text-rose-700 dark:text-rose-400'
-                                : 'text-amber-700 dark:text-amber-400'
+                                : item.status === 'cashed_out'
+                                  ? 'text-sky-700 dark:text-sky-400'
+                                  : 'text-amber-700 dark:text-amber-400'
                           }`}
                         >
                           {item.status === 'won' ? (
                             <CheckCircle2 className="w-4 h-4 shrink-0" />
                           ) : item.status === 'lost' ? (
                             <XCircle className="w-4 h-4 shrink-0" />
+                          ) : item.status === 'cashed_out' ? (
+                            <Wallet className="w-4 h-4 shrink-0" />
                           ) : (
                             <Clock className="w-4 h-4 shrink-0" />
                           )}
@@ -860,7 +901,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               ? 'Acerto'
                               : item.status === 'lost'
                                 ? 'Perda'
-                                : 'Pendente'}
+                                : item.status === 'cashed_out'
+                                  ? 'Cash-Out'
+                                  : 'Pendente'}
                           </span>
                         </span>
                       </div>
@@ -878,10 +921,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       </div>
                       <div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Retorno alvo
+                          {item.status === 'cashed_out'
+                            ? 'Valor recebido (Cash-Out)'
+                            : 'Retorno alvo'}
                         </div>
                         <div className="font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                          {formatBrlCurrency(item.potentialReturn)}
+                          {formatBrlCurrency(
+                            item.status === 'cashed_out'
+                              ? (item.cashedOutAmount ?? 0)
+                              : item.potentialReturn
+                          )}
                         </div>
                       </div>
                       <div>
@@ -890,9 +939,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </div>
                         <div
                           className={`font-mono font-bold mt-0.5 ${
-                            item.status === 'won'
+                            item.status === 'won' ||
+                            (item.status === 'cashed_out' && netValue >= 0)
                               ? 'text-emerald-700 dark:text-emerald-400'
-                              : item.status === 'lost'
+                              : item.status === 'lost' ||
+                                  (item.status === 'cashed_out' && netValue < 0)
                                 ? 'text-rose-700 dark:text-rose-400'
                                 : 'text-slate-500 dark:text-slate-400'
                           }`}
@@ -905,6 +956,91 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {/* Early Cash-Out Banner when Pending */}
+                    {item.status === 'pending' && cashOutOffer && (
+                      <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        {cashOutOffer.eligible ? (
+                          <>
+                            <div className="min-w-0 space-y-0.5 tabular-nums">
+                              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                                <Wallet className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                                <span>
+                                  {cashOutOffer.reason} · Prob. ao vivo{' '}
+                                  {cashOutOffer.liveWinProbPct}%
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Encerre agora por{' '}
+                                <strong className="font-mono text-slate-800 dark:text-slate-200">
+                                  {formatBrlCurrency(cashOutOffer.cashOutAmount)}
+                                </strong>{' '}
+                                (
+                                <span
+                                  className={`font-mono font-semibold ${
+                                    cashOutOffer.isProfit
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-amber-700 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {cashOutOffer.profitDelta >= 0 ? '+' : '-'}
+                                  {formatBrlCurrency(
+                                    Math.abs(cashOutOffer.profitDelta)
+                                  )}
+                                </span>
+                                )
+                              </div>
+                            </div>
+                            {isConfirmingCashOut ? (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onCashOutSlip(
+                                      item.id,
+                                      cashOutOffer.cashOutAmount
+                                    );
+                                    setConfirmingCashOutId(null);
+                                  }}
+                                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold tabular-nums whitespace-nowrap transition-colors"
+                                >
+                                  Confirmar{' '}
+                                  {formatBrlCurrency(cashOutOffer.cashOutAmount)}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmingCashOutId(null)}
+                                  className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmingCashOutId(item.id)}
+                                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 tabular-nums whitespace-nowrap shrink-0 transition-colors ${
+                                  cashOutOffer.isProfit
+                                    ? 'bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white'
+                                    : 'bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900'
+                                }`}
+                              >
+                                <Wallet className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  Cash-Out{' '}
+                                  {formatBrlCurrency(cashOutOffer.cashOutAmount)}
+                                </span>
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                            <span>{cashOutOffer.reason}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Legs Breakdown */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -1088,51 +1224,53 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               </div>
                             </div>
 
-                          <div
-                            role="group"
-                            aria-label={`Resultado de ${leg.homeTeam} × ${leg.awayTeam}`}
-                            className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80"
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateMultipleLegStatus(item.id, legIdx, 'won')
-                              }
-                              className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                leg.status === 'won'
-                                  ? 'bg-emerald-700 text-white'
-                                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                              }`}
+                          {item.status !== 'cashed_out' && (
+                            <div
+                              role="group"
+                              aria-label={`Resultado de ${leg.homeTeam} × ${leg.awayTeam}`}
+                              className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80"
                             >
-                              Acerto
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateMultipleLegStatus(item.id, legIdx, 'lost')
-                              }
-                              className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                leg.status === 'lost'
-                                  ? 'bg-rose-700 text-white'
-                                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                              }`}
-                            >
-                              Perda
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateMultipleLegStatus(item.id, legIdx, 'pending')
-                              }
-                              className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                leg.status === 'pending'
-                                  ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900'
-                                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                              }`}
-                            >
-                              Pendente
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMultipleLegStatus(item.id, legIdx, 'won')
+                                }
+                                className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  leg.status === 'won'
+                                    ? 'bg-emerald-700 text-white'
+                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                }`}
+                              >
+                                Acerto
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMultipleLegStatus(item.id, legIdx, 'lost')
+                                }
+                                className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  leg.status === 'lost'
+                                    ? 'bg-rose-700 text-white'
+                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                                }`}
+                              >
+                                Perda
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMultipleLegStatus(item.id, legIdx, 'pending')
+                                }
+                                className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  leg.status === 'pending'
+                                    ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900'
+                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                Pendente
+                              </button>
                             </div>
+                          )}
                           </div>
                         );
                       })}
@@ -1140,39 +1278,56 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
                     {/* Whole-Slip Actions */}
                     <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="grid grid-cols-2 min-[420px]:flex min-[420px]:flex-wrap items-center gap-1.5 w-full sm:w-auto flex-1">
-                        <button
-                          type="button"
-                          onClick={() => onResolveMultipleTip(item.id, 'won')}
-                          className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center transition-colors whitespace-nowrap ${
-                            item.status === 'won'
-                              ? 'border-emerald-700 bg-emerald-700 text-white'
-                              : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                          }`}
-                        >
-                          Marcar Acerto
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onResolveMultipleTip(item.id, 'lost')}
-                          className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center transition-colors whitespace-nowrap ${
-                            item.status === 'lost'
-                              ? 'border-rose-700 bg-rose-700 text-white'
-                              : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                          }`}
-                        >
-                          Marcar Perda
-                        </button>
-                        {item.status !== 'pending' && (
+                      {item.status === 'cashed_out' ? (
+                        <div className="text-xs font-medium text-sky-700 dark:text-sky-400 flex items-center gap-1.5 flex-1">
+                          <Wallet className="w-4 h-4 shrink-0" />
+                          <span>
+                            Aposta encerrada antecipadamente via Cash-Out
+                            {item.cashedOutAt
+                              ? ` em ${new Intl.DateTimeFormat('pt-BR', {
+                                  day: '2-digit',
+                                  month: '2-digit',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                }).format(new Date(item.cashedOutAt))}`
+                              : ''}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 min-[420px]:flex min-[420px]:flex-wrap items-center gap-1.5 w-full sm:w-auto flex-1">
                           <button
                             type="button"
-                            onClick={() => onResolveMultipleTip(item.id, 'pending')}
-                            className="col-span-2 min-[420px]:col-span-1 min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 inline-flex items-center justify-center transition-colors whitespace-nowrap"
+                            onClick={() => onResolveMultipleTip(item.id, 'won')}
+                            className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center transition-colors whitespace-nowrap ${
+                              item.status === 'won'
+                                ? 'border-emerald-700 bg-emerald-700 text-white'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                            }`}
                           >
-                            Reabrir
+                            Marcar Acerto
                           </button>
-                        )}
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => onResolveMultipleTip(item.id, 'lost')}
+                            className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center transition-colors whitespace-nowrap ${
+                              item.status === 'lost'
+                                ? 'border-rose-700 bg-rose-700 text-white'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                            }`}
+                          >
+                            Marcar Perda
+                          </button>
+                          {item.status !== 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() => onResolveMultipleTip(item.id, 'pending')}
+                              className="col-span-2 min-[420px]:col-span-1 min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 inline-flex items-center justify-center transition-colors whitespace-nowrap"
+                            >
+                              Reabrir
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex items-center gap-1.5 w-full sm:w-auto shrink-0">
                         <button

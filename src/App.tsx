@@ -32,6 +32,7 @@ import {
   signOutFirebase,
 } from './firebase.ts';
 import {
+  cashOutUserMultipleSlip,
   checkUserIsAdmin,
   createUserAnalysis,
   createUserMultiple,
@@ -62,6 +63,7 @@ import { CompetitionFlag } from './components/CompetitionFlag.tsx';
 import { MiniPitch } from './components/MiniPitch.tsx';
 import { TeamCrest } from './components/TeamCrest.tsx';
 import { ProbabilityHero } from './components/ProbabilityHero.tsx';
+import { QuickMarketTips } from './components/QuickMarketTips.tsx';
 import { ModulesView } from './components/ModulesView.tsx';
 import { HistoryView } from './components/HistoryView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
@@ -83,12 +85,15 @@ import type {
   AnalysisResponsePayload,
   AppGlobalConfig,
   AppSettings,
+  CompetitionFeedbackPreference,
+  CompetitionVariableWeights,
   DailyBetOddsMatch,
   DailyBetsResponse,
   InAppNotificationItem,
   LiveMatchScore,
   LiveScoreMatchResult,
   LiveScoreQueryItem,
+  MultipleBetType,
   MultipleDayFilter,
   MultipleHistoryItem,
   MultipleLegStatus,
@@ -98,6 +103,8 @@ import type {
   SerieAMultipleTip,
   SuggestedFixture,
   SuperCombinedTip,
+  TipCalibrationFeedbackPayload,
+  TipCalibrationHistoricalStats,
   UserAccountRecord,
 } from './types/football.ts';
 
@@ -117,6 +124,157 @@ const STORAGE_SETTINGS_KEY = 'campostats_settings_v1';
 const STORAGE_HISTORY_KEY = 'campostats_history_v1';
 const STORAGE_MULTIPLE_HISTORY_KEY = 'campostats_multiple_history_v1';
 const STORAGE_THEME_KEY = 'campostats_theme_v1';
+const STORAGE_TIP_FEEDBACK_KEY = 'campostats_tip_feedback_v1';
+
+const DEFAULT_COMPETITION_WEIGHTS: CompetitionVariableWeights = {
+  recentFormWeight: 0.35,
+  homeAdvantageMultiplier: 1.08,
+  standingsMotivationWeight: 1.0,
+  injuriesRotationWeight: 1.0,
+  marketCautionFloorPct: 64,
+};
+
+function classifyMarketTypeForFeedback(marketLabel: string): string {
+  const m = marketLabel.toLowerCase();
+  if (m.includes('dupla chance')) return 'Dupla chance';
+  if (m.includes('vitória')) return 'Vitória seca';
+  if (m.includes('mais de 3,5')) return 'Mais de 3,5 gols';
+  if (m.includes('menos de 3,5')) return 'Menos de 3,5 gols';
+  if (m.includes('mais de 2,5')) return 'Mais de 2,5 gols';
+  if (m.includes('menos de 2,5')) return 'Menos de 2,5 gols';
+  if (m.includes('mais de 1,5')) return 'Mais de 1,5 gols';
+  if (m.includes('menos de 1,5')) return 'Menos de 1,5 gols';
+  if (m.includes('ambas marcam')) return 'Ambas marcam';
+  if (m.includes('cart') || m.includes('escant')) return 'Cartões / Escanteios';
+  return 'Outros mercados';
+}
+
+function computeTipCalibrationHistoricalStats(
+  leagueSlug: string,
+  competitionLabel: string,
+  historyItems: MultipleHistoryItem[]
+): TipCalibrationHistoricalStats {
+  let wonSlips = 0;
+  let lostSlips = 0;
+  let wonLegs = 0;
+  let lostLegs = 0;
+  let competitionSlips = 0;
+  let competitionWonLegs = 0;
+  let competitionLostLegs = 0;
+
+  const marketTallies = new Map<string, { won: number; lost: number }>();
+  const normSlug = leagueSlug.toLowerCase().trim();
+  const normComp = competitionLabel.toLowerCase().trim();
+
+  for (const item of historyItems) {
+    if (item.status === 'won') wonSlips += 1;
+    else if (item.status === 'lost') lostSlips += 1;
+
+    const itemSlug = String(item.leagueSlug || '').toLowerCase().trim();
+    const itemComp = String(item.competition || '').toLowerCase().trim();
+    const matchesLeague =
+      normSlug !== 'today' &&
+      normSlug !== 'tomorrow' &&
+      normSlug !== 'world' &&
+      (itemSlug === normSlug || (normComp.length > 3 && itemComp === normComp));
+
+    if (matchesLeague) competitionSlips += 1;
+
+    for (const leg of item.legs || []) {
+      const legWon = leg.status === 'won';
+      const legLost = leg.status === 'lost';
+      if (!legWon && !legLost) continue;
+
+      if (legWon) wonLegs += 1;
+      else lostLegs += 1;
+
+      const legMatchesComp =
+        matchesLeague ||
+        String(leg.leagueSlug || '').toLowerCase().trim() === normSlug ||
+        (normComp.length > 3 &&
+          String(leg.competition || '').toLowerCase().includes(normComp));
+
+      if (legMatchesComp) {
+        if (legWon) competitionWonLegs += 1;
+        else competitionLostLegs += 1;
+      }
+
+      const marketType = classifyMarketTypeForFeedback(leg.marketLabel || '');
+      const prev = marketTallies.get(marketType) ?? { won: 0, lost: 0 };
+      if (legWon) prev.won += 1;
+      else prev.lost += 1;
+      marketTallies.set(marketType, prev);
+    }
+  }
+
+  const totalResolvedLegs = wonLegs + lostLegs;
+  const compResolvedLegs = competitionWonLegs + competitionLostLegs;
+
+  const weakMarkets = Array.from(marketTallies.entries())
+    .filter(([, counts]) => counts.won + counts.lost >= 1)
+    .map(([marketType, counts]) => {
+      const total = counts.won + counts.lost;
+      return {
+        marketType,
+        won: counts.won,
+        lost: counts.lost,
+        hitRatePct: Math.round((counts.won / total) * 100),
+      };
+    })
+    .sort((a, b) => a.hitRatePct - b.hitRatePct || b.lost - a.lost)
+    .slice(0, 4);
+
+  return {
+    totalSlips: historyItems.length,
+    wonSlips,
+    lostSlips,
+    wonLegs,
+    lostLegs,
+    hitRatePct:
+      totalResolvedLegs > 0
+        ? Math.round((wonLegs / totalResolvedLegs) * 100)
+        : null,
+    competitionSlips,
+    competitionWonLegs,
+    competitionLostLegs,
+    competitionHitRatePct:
+      compResolvedLegs > 0
+        ? Math.round((competitionWonLegs / compResolvedLegs) * 100)
+        : null,
+    weakMarkets,
+  };
+}
+
+function buildTipCalibrationFeedback(
+  leagueSlug: string,
+  competitionLabel: string,
+  historyItems: MultipleHistoryItem[],
+  feedbackEntry?: CompetitionFeedbackPreference,
+  globalDefaults?: { recentFormWeight: number; homeAdvantageMultiplier: number }
+): TipCalibrationFeedbackPayload {
+  const historicalStats = computeTipCalibrationHistoricalStats(
+    leagueSlug,
+    competitionLabel,
+    historyItems
+  );
+  const fallbackWeights: CompetitionVariableWeights = {
+    ...DEFAULT_COMPETITION_WEIGHTS,
+    recentFormWeight:
+      globalDefaults?.recentFormWeight ?? DEFAULT_COMPETITION_WEIGHTS.recentFormWeight,
+    homeAdvantageMultiplier:
+      globalDefaults?.homeAdvantageMultiplier ??
+      DEFAULT_COMPETITION_WEIGHTS.homeAdvantageMultiplier,
+  };
+
+  return {
+    leagueSlug,
+    competitionLabel,
+    rating: feedbackEntry?.rating ?? null,
+    note: feedbackEntry?.note?.trim() || undefined,
+    preferredWeights: feedbackEntry?.weights ?? fallbackWeights,
+    historicalStats,
+  };
+}
 
 const DEFAULT_SETTINGS: AppSettings = {
   championshipScope: 'brasil',
@@ -548,6 +706,52 @@ export default function App() {
   const [isLoadingSuperTip, setIsLoadingSuperTip] = useState(true);
   const [superTipError, setSuperTipError] = useState<string | null>(null);
 
+  const [aiTipsEnabled, setAiTipsEnabled] = useState<boolean>(true);
+  const aiTipsEnabledRef = useRef<boolean>(true);
+  aiTipsEnabledRef.current = aiTipsEnabled;
+
+  const [isCalibratingMultipleAi, setIsCalibratingMultipleAi] = useState(false);
+  const [multipleAiError, setMultipleAiError] = useState<string | null>(null);
+  const aiMultipleSeqRef = useRef(0);
+  const aiMultipleAbortRef = useRef<AbortController | null>(null);
+  const aiAutoCalibrateTimerRef = useRef<number | null>(null);
+  const aiMultipleCooldownUntilRef = useRef<number>(0);
+
+  const [isCalibratingSuperAi, setIsCalibratingSuperAi] = useState(false);
+  const [superAiError, setSuperAiError] = useState<string | null>(null);
+  const aiSuperSeqRef = useRef(0);
+  const aiSuperAbortRef = useRef<AbortController | null>(null);
+
+  const [tipFeedbackByComp, setTipFeedbackByComp] = useState<
+    Record<string, CompetitionFeedbackPreference>
+  >(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_TIP_FEEDBACK_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return parsed as Record<string, CompetitionFeedbackPreference>;
+        }
+      }
+    } catch {
+      // Ignore invalid storage
+    }
+    return {};
+  });
+  const tipFeedbackByCompRef = useRef(tipFeedbackByComp);
+  tipFeedbackByCompRef.current = tipFeedbackByComp;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_TIP_FEEDBACK_KEY,
+        JSON.stringify(tipFeedbackByComp)
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [tipFeedbackByComp]);
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
@@ -637,8 +841,10 @@ export default function App() {
   ]);
 
   const fetchDailyBets = useCallback(
-    async (forceRefresh = false) => {
-      setIsLoadingDailyBets(true);
+    async (forceRefresh = false, silent = false) => {
+      if (!silent) {
+        setIsLoadingDailyBets(true);
+      }
       setDailyBetsError(null);
       try {
         const res = await fetch('/api/bets-today', {
@@ -659,26 +865,172 @@ export default function App() {
         }
         setDailyBets(json as DailyBetsResponse);
       } catch (err: any) {
-        setDailyBetsError(
-          err?.message || 'Erro ao buscar lista de jogos do dia com odds.'
-        );
+        if (!silent) {
+          setDailyBetsError(
+            err?.message || 'Erro ao buscar lista de jogos do dia com odds.'
+          );
+        }
       } finally {
-        setIsLoadingDailyBets(false);
+        if (!silent) {
+          setIsLoadingDailyBets(false);
+        }
       }
     },
     [globalConfig.oddsMarginPct]
   );
 
   useEffect(() => {
-    if (activeTab === 'betting') {
-      fetchDailyBets(false);
-    }
+    if (activeTab !== 'betting') return;
+    fetchDailyBets(false, false);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      fetchDailyBets(false, true);
+    }, 25000);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
   }, [
     activeTab,
     fetchDailyBets,
     settings.searchPreferences.includeLiveMatches,
     settings.searchPreferences.favoriteLeagues,
   ]);
+
+  const calibrateMultipleTipWithAi = useCallback(
+    async (
+      baseTip: SerieAMultipleTip,
+      forceRefresh = false,
+      feedbackOverride?: CompetitionFeedbackPreference
+    ) => {
+      if (!baseTip || baseTip.legs.length === 0) return;
+      aiMultipleAbortRef.current?.abort();
+      const controller = new AbortController();
+      aiMultipleAbortRef.current = controller;
+      const seq = ++aiMultipleSeqRef.current;
+
+      const targetLeagueSlug = baseTip.leagueSlug || selectedMultipleLeague || 'today';
+      const savedFeedback =
+        feedbackOverride ?? tipFeedbackByCompRef.current[targetLeagueSlug];
+      const feedbackPayload = buildTipCalibrationFeedback(
+        targetLeagueSlug,
+        baseTip.competition || targetLeagueSlug,
+        multipleHistoryRef.current,
+        savedFeedback,
+        {
+          recentFormWeight: settingsRef.current.recentFormWeight,
+          homeAdvantageMultiplier: settingsRef.current.homeAdvantageMultiplier,
+        }
+      );
+
+      setIsCalibratingMultipleAi(true);
+      setMultipleAiError(null);
+      try {
+        const res = await fetch('/api/tips-ai-calibrate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tip: baseTip,
+            forceRefresh,
+            feedback: feedbackPayload,
+          }),
+          signal: controller.signal,
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          if (res.status === 429) {
+            aiMultipleCooldownUntilRef.current = Date.now() + 25_000;
+          }
+          throw new Error(
+            json.error || 'Não foi possível calibrar as dicas com IA agora.'
+          );
+        }
+        aiMultipleCooldownUntilRef.current = 0;
+        if (seq !== aiMultipleSeqRef.current) return;
+        const calibratedTip = json as SerieAMultipleTip;
+        setMultipleTip(calibratedTip);
+
+        if (calibratedTip.appliedCompetitionWeights) {
+          const appliedWeights = calibratedTip.appliedCompetitionWeights;
+          setTipFeedbackByComp((prev) => {
+            const existing = prev[targetLeagueSlug];
+            const nextEntry: CompetitionFeedbackPreference = {
+              leagueSlug: targetLeagueSlug,
+              competitionLabel:
+                calibratedTip.competition ||
+                existing?.competitionLabel ||
+                targetLeagueSlug,
+              rating: savedFeedback?.rating ?? existing?.rating ?? null,
+              note: savedFeedback?.note ?? existing?.note,
+              weights: appliedWeights,
+              updatedAt: new Date().toISOString(),
+              aiAdjusted: true,
+            };
+            const updated = { ...prev, [targetLeagueSlug]: nextEntry };
+            tipFeedbackByCompRef.current = updated;
+            return updated;
+          });
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || seq !== aiMultipleSeqRef.current) return;
+        setMultipleAiError(
+          err?.message || 'Erro ao calibrar as dicas com inteligência artificial.'
+        );
+      } finally {
+        if (seq === aiMultipleSeqRef.current) {
+          setIsCalibratingMultipleAi(false);
+        }
+      }
+    },
+    [selectedMultipleLeague]
+  );
+
+  const handleApplyCompetitionFeedback = useCallback(
+    (nextPref: CompetitionFeedbackPreference) => {
+      setTipFeedbackByComp((prev) => {
+        const updated = { ...prev, [nextPref.leagueSlug]: nextPref };
+        tipFeedbackByCompRef.current = updated;
+        return updated;
+      });
+      if (!aiTipsEnabledRef.current) {
+        aiTipsEnabledRef.current = true;
+        setAiTipsEnabled(true);
+      }
+      if (multipleTip && multipleTip.legs.length > 0) {
+        void calibrateMultipleTipWithAi(multipleTip, true, nextPref);
+      }
+    },
+    [calibrateMultipleTipWithAi, multipleTip]
+  );
+
+  const handleResetCompetitionFeedback = useCallback(
+    (leagueSlug: string) => {
+      setTipFeedbackByComp((prev) => {
+        const next = { ...prev };
+        delete next[leagueSlug];
+        tipFeedbackByCompRef.current = next;
+        return next;
+      });
+      if (multipleTip && multipleTip.legs.length > 0 && aiTipsEnabledRef.current) {
+        const resetEntry: CompetitionFeedbackPreference = {
+          leagueSlug,
+          competitionLabel: multipleTip.competition || leagueSlug,
+          rating: null,
+          note: '',
+          weights: {
+            ...DEFAULT_COMPETITION_WEIGHTS,
+            recentFormWeight: settingsRef.current.recentFormWeight,
+            homeAdvantageMultiplier: settingsRef.current.homeAdvantageMultiplier,
+          },
+          updatedAt: new Date().toISOString(),
+          aiAdjusted: false,
+        };
+        void calibrateMultipleTipWithAi(multipleTip, true, resetEntry);
+      }
+    },
+    [calibrateMultipleTipWithAi, multipleTip]
+  );
 
   const fetchMultipleTip = useCallback(
     async (
@@ -687,6 +1039,14 @@ export default function App() {
       dayFilter: MultipleDayFilter,
       forceRefresh = false
     ) => {
+      if (aiAutoCalibrateTimerRef.current !== null) {
+        window.clearTimeout(aiAutoCalibrateTimerRef.current);
+        aiAutoCalibrateTimerRef.current = null;
+      }
+      aiMultipleAbortRef.current?.abort();
+      aiMultipleSeqRef.current += 1;
+      setIsCalibratingMultipleAi(false);
+      setMultipleAiError(null);
       setIsLoadingMultiple(true);
       setMultipleError(null);
       try {
@@ -707,7 +1067,23 @@ export default function App() {
             json.error || 'Erro ao calcular a múltipla desta competição.'
           );
         }
-        setMultipleTip(json as SerieAMultipleTip);
+        const baseTip = json as SerieAMultipleTip;
+        setMultipleTip(baseTip);
+        if (aiTipsEnabledRef.current && baseTip.legs.length > 0) {
+          if (Date.now() < aiMultipleCooldownUntilRef.current && !forceRefresh) {
+            setMultipleAiError(
+              'Limite temporário de consultas da IA atingido (429). Aguarde alguns instantes e clique em "Tentar calibrar com IA".'
+            );
+          } else {
+            const delayMs = forceRefresh ? 0 : 450;
+            aiAutoCalibrateTimerRef.current = window.setTimeout(() => {
+              aiAutoCalibrateTimerRef.current = null;
+              if (aiTipsEnabledRef.current) {
+                void calibrateMultipleTipWithAi(baseTip, forceRefresh);
+              }
+            }, delayMs);
+          }
+        }
       } catch (err: any) {
         setMultipleError(
           err?.message || 'Não foi possível carregar as dicas desta competição.'
@@ -716,10 +1092,48 @@ export default function App() {
         setIsLoadingMultiple(false);
       }
     },
-    []
+    [calibrateMultipleTipWithAi]
   );
 
+  const handleToggleAiTips = useCallback(() => {
+    const next = !aiTipsEnabledRef.current;
+    aiTipsEnabledRef.current = next;
+    setAiTipsEnabled(next);
+    setMultipleAiError(null);
+
+    if (next) {
+      if (multipleTip && !multipleTip.aiEnhanced && multipleTip.legs.length > 0) {
+        void calibrateMultipleTipWithAi(multipleTip, false);
+      }
+    } else {
+      if (aiAutoCalibrateTimerRef.current !== null) {
+        window.clearTimeout(aiAutoCalibrateTimerRef.current);
+        aiAutoCalibrateTimerRef.current = null;
+      }
+      aiMultipleAbortRef.current?.abort();
+      aiMultipleSeqRef.current += 1;
+      setIsCalibratingMultipleAi(false);
+      void fetchMultipleTip(
+        selectedMultipleLeague,
+        selectedMultipleCount,
+        multipleDayFilter,
+        false
+      );
+    }
+  }, [
+    calibrateMultipleTipWithAi,
+    fetchMultipleTip,
+    multipleTip,
+    selectedMultipleLeague,
+    selectedMultipleCount,
+    multipleDayFilter,
+  ]);
+
   const fetchSuperCombinedTip = useCallback(async (forceRefresh = false) => {
+    aiSuperAbortRef.current?.abort();
+    aiSuperSeqRef.current += 1;
+    setIsCalibratingSuperAi(false);
+    setSuperAiError(null);
     setIsLoadingSuperTip(true);
     setSuperTipError(null);
     try {
@@ -743,6 +1157,47 @@ export default function App() {
       setIsLoadingSuperTip(false);
     }
   }, []);
+
+  const calibrateSuperTipWithAi = useCallback(
+    async (forceRefresh = false) => {
+      if (!superCombinedTip) return;
+      aiSuperAbortRef.current?.abort();
+      const controller = new AbortController();
+      aiSuperAbortRef.current = controller;
+      const seq = ++aiSuperSeqRef.current;
+
+      setIsCalibratingSuperAi(true);
+      setSuperAiError(null);
+      try {
+        const res = await fetch('/api/super-tip-ai-calibrate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tip: superCombinedTip, forceRefresh }),
+          signal: controller.signal,
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          throw new Error(
+            json.error ||
+              'Não foi possível calibrar a Super Dica Combinada com IA.'
+          );
+        }
+        if (seq !== aiSuperSeqRef.current) return;
+        setSuperCombinedTip(json as SuperCombinedTip);
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || seq !== aiSuperSeqRef.current) return;
+        setSuperAiError(
+          err?.message ||
+            'Erro ao calibrar a Super Dica Combinada com inteligência artificial.'
+        );
+      } finally {
+        if (seq === aiSuperSeqRef.current) {
+          setIsCalibratingSuperAi(false);
+        }
+      }
+    },
+    [superCombinedTip]
+  );
 
   // Load Super Dica Combinada automatically on Dashboard mount
   useEffect(() => {
@@ -1080,11 +1535,14 @@ export default function App() {
       stake: defaultStake,
       potentialReturn: Number((defaultStake * payload.fairOddEstimate).toFixed(2)),
       status: 'pending',
+      betType: payload.mode === 'same-game' ? 'sgp' : 'multiple',
       source: 'tip',
       notes:
-        payload.mode === 'same-game'
-          ? 'Super Dica Combinada (mesmo jogo · modelo Poisson + ESPN)'
-          : 'Super Dica Combinada multi-mercados (melhor margem de acerto)',
+        payload.mode === 'same-game-multi'
+          ? 'Super Dica Combinada (múltipla no mesmo jogo + vários jogos · Poisson + ESPN)'
+          : payload.mode === 'same-game'
+            ? 'Super Dica Combinada (mesmo jogo · modelo Poisson + ESPN)'
+            : 'Super Dica Combinada multi-mercados (melhor margem de acerto)',
     };
     setMultipleHistory((prev) => [item, ...prev]);
     const user = authUserRef.current;
@@ -1108,6 +1566,7 @@ export default function App() {
   ) => {
     const user = authUserRef.current;
     const current = multipleHistoryRef.current.find((m) => m.id === itemId);
+    if (current?.status === 'cashed_out') return;
     let nextSyncPayload: {
       legs: typeof current extends undefined ? never : NonNullable<typeof current>['legs'];
       status: MultipleTipStatus;
@@ -1128,7 +1587,7 @@ export default function App() {
 
     setMultipleHistory((prev) =>
       prev.map((item) => {
-        if (item.id !== itemId) return item;
+        if (item.id !== itemId || item.status === 'cashed_out') return item;
         const nextLegs = item.legs.map((leg, idx) =>
           idx === legIndex ? { ...leg, status } : leg
         );
@@ -1152,6 +1611,7 @@ export default function App() {
   const handleResolveMultipleTip = (itemId: string, status: MultipleTipStatus) => {
     const user = authUserRef.current;
     const current = multipleHistoryRef.current.find((m) => m.id === itemId);
+    if (current?.status === 'cashed_out') return;
     let nextSyncPayload: {
       legs: NonNullable<typeof current>['legs'];
       status: MultipleTipStatus;
@@ -1177,7 +1637,7 @@ export default function App() {
 
     setMultipleHistory((prev) =>
       prev.map((item) => {
-        if (item.id !== itemId) return item;
+        if (item.id !== itemId || item.status === 'cashed_out') return item;
         const nextLegs =
           status === 'won'
             ? item.legs.map((leg) => ({ ...leg, status: 'won' as MultipleLegStatus }))
@@ -1226,6 +1686,7 @@ export default function App() {
       const queries: LiveScoreQueryItem[] = [];
 
       for (const item of multipleHistoryRef.current) {
+        if (item.status === 'cashed_out') continue;
         item.legs.forEach((leg, legIdx) => {
           const isPostDone =
             leg.liveScore?.state === 'post' &&
@@ -1376,7 +1837,7 @@ export default function App() {
               };
             });
 
-            if (!changed) return item;
+            if (!changed || item.status === 'cashed_out') return item;
             const nextStatus = deriveTipStatus(nextLegs);
             if (
               item.status === 'pending' &&
@@ -1608,19 +2069,26 @@ export default function App() {
   const handleSaveDailyBetSlip = useCallback(
     (payload: {
       selections: BetSlipSelection[];
+      betType: MultipleBetType;
+      sgpMatchTitle?: string;
       stake: number;
       totalOdd: number;
       potentialReturn: number;
       combinedProbabilityPct: number;
     }) => {
       if (payload.selections.length === 0) return;
-      const sig = `bets:${payload.selections
+      const sig = `bets:${payload.betType}:${payload.selections
         .map((s) => `${s.match.eventId}:${s.marketKey}`)
         .join('|')}:${Date.now()}`;
       const compTitle =
-        payload.selections.length === 1
+        payload.sgpMatchTitle ||
+        (payload.betType === 'single'
           ? `Aposta simples · ${payload.selections[0].match.competition}`
-          : `Múltipla de Hoje (${payload.selections.length} jogos)`;
+          : `Múltipla de Hoje (${payload.selections.length} seleções)`);
+
+      const uniqueEventIds = new Set(
+        payload.selections.map((s) => s.match.eventId)
+      );
 
       const item: MultipleHistoryItem = {
         id: sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
@@ -1628,10 +2096,11 @@ export default function App() {
         createdAt: new Date().toISOString(),
         competition: compTitle,
         leagueSlug:
-          payload.selections.length === 1
+          uniqueEventIds.size === 1
             ? payload.selections[0].match.leagueSlug
             : 'today',
         dayFilter: 'today',
+        betType: payload.betType,
         legs: payload.selections.map((s) => ({
           eventId: s.match.eventId,
           leagueSlug: s.match.leagueSlug,
@@ -1649,9 +2118,29 @@ export default function App() {
           probabilityPct: s.probabilityPct,
           expectedGoalsHome: s.match.expectedGoalsHome,
           expectedGoalsAway: s.match.expectedGoalsAway,
-          rationale: `Odd calibrada @${s.odd.toFixed(2)} no menu Apostas`,
+          rationale:
+            payload.betType === 'sgp'
+              ? `Criar Aposta (SGP) · Leg @${s.odd.toFixed(2)}`
+              : `Odd calibrada @${s.odd.toFixed(2)} no Sportsbook`,
           odd: s.odd,
           status: 'pending',
+          ...(s.match.state === 'in' &&
+          s.match.homeScore !== undefined &&
+          s.match.awayScore !== undefined
+            ? {
+                liveScore: {
+                  homeGoals: s.match.homeScore,
+                  awayGoals: s.match.awayScore,
+                  state: 'in' as const,
+                  clock: s.match.clock,
+                  statusDetail: s.match.statusDetail || s.match.dateLabel,
+                  updatedAt: new Date().toISOString(),
+                  sourceLabel: 'ESPN Live',
+                  eventId: s.match.eventId,
+                  leagueSlug: s.match.leagueSlug,
+                },
+              }
+            : {}),
         })),
         combinedProbabilityPct: payload.combinedProbabilityPct,
         totalOdd: payload.totalOdd,
@@ -1671,6 +2160,48 @@ export default function App() {
       pushNotification({
         title: 'Bilhete salvo no Histórico',
         message: `${compTitle} · Odd @${payload.totalOdd.toFixed(2)}`,
+        category: 'bet',
+      });
+    },
+    [pushNotification]
+  );
+
+  const handleCashOutSlip = useCallback(
+    (itemId: string, cashOutAmount: number) => {
+      const current = multipleHistoryRef.current.find((m) => m.id === itemId);
+      if (!current || current.status !== 'pending') return;
+      const nowIso = new Date().toISOString();
+      const safeAmount = Number(Math.max(0, cashOutAmount).toFixed(2));
+
+      setMultipleHistory((prev) =>
+        prev.map((item) =>
+          item.id === itemId
+            ? {
+                ...item,
+                status: 'cashed_out',
+                cashedOutAmount: safeAmount,
+                cashedOutAt: nowIso,
+                resolvedAt: nowIso,
+              }
+            : item
+        )
+      );
+
+      const user = authUserRef.current;
+      if (user && user.emailVerified) {
+        void cashOutUserMultipleSlip(user.uid, itemId, safeAmount, nowIso).catch(
+          (err) =>
+            setFirestoreError(
+              err instanceof Error ? err : new Error(String(err))
+            )
+        );
+      }
+
+      pushNotification({
+        title: 'Cash-Out confirmado',
+        message: `${current.competition} · Encerrada por R$ ${safeAmount
+          .toFixed(2)
+          .replace('.', ',')}`,
         category: 'bet',
       });
     },
@@ -1938,6 +2469,11 @@ export default function App() {
               isLoading={isLoadingSuperTip}
               error={superTipError}
               savedSignatures={savedSuperTipSignatures}
+              isCalibratingAi={isCalibratingSuperAi}
+              aiError={superAiError}
+              onCalibrateAi={() =>
+                void calibrateSuperTipWithAi(Boolean(superCombinedTip?.aiEnhanced))
+              }
               onRefresh={() => fetchSuperCombinedTip(true)}
               onOpenTipsMenu={() => setActiveTab('tips')}
               onOpenHistory={() => {
@@ -1950,7 +2486,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 2: APOSTAS (Jogos do dia atual com odds) */}
+        {/* TAB 2: APOSTAS (Sportsbook ao vivo, SGP e Cash-Out) */}
         {activeTab === 'betting' && (
           <BettingMenuView
             data={dailyBets}
@@ -1958,9 +2494,11 @@ export default function App() {
             error={dailyBetsError}
             oddsMarginPct={globalConfig.oddsMarginPct}
             minTipProbabilityPct={globalConfig.minTipProbabilityPct}
+            pendingSlips={multipleHistory.filter((m) => m.status === 'pending')}
             onRefresh={() => fetchDailyBets(true)}
             onAnalyzeMatch={handleAnalyzeDailyBetMatch}
             onSaveBetSlip={handleSaveDailyBetSlip}
+            onCashOutSlip={handleCashOutSlip}
           />
         )}
 
@@ -1975,10 +2513,40 @@ export default function App() {
               isLoading={isLoadingMultiple}
               error={multipleError}
               isSavedInHistory={isMultipleSavedInHistory}
+              aiTipsEnabled={aiTipsEnabled}
+              isCalibratingAi={isCalibratingMultipleAi}
+              aiError={multipleAiError}
               multipleHistorySummary={multipleHistorySummary}
+              competitionFeedback={
+                tipFeedbackByComp[selectedMultipleLeague] ?? {
+                  leagueSlug: selectedMultipleLeague,
+                  competitionLabel: multipleTip?.competition || selectedMultipleLeague,
+                  rating: null,
+                  note: '',
+                  weights: {
+                    ...DEFAULT_COMPETITION_WEIGHTS,
+                    recentFormWeight: settings.recentFormWeight,
+                    homeAdvantageMultiplier: settings.homeAdvantageMultiplier,
+                  },
+                  updatedAt: '',
+                }
+              }
+              competitionHistoricalStats={computeTipCalibrationHistoricalStats(
+                selectedMultipleLeague,
+                multipleTip?.competition || selectedMultipleLeague,
+                multipleHistory
+              )}
+              onApplyCompetitionFeedback={handleApplyCompetitionFeedback}
+              onResetCompetitionFeedback={handleResetCompetitionFeedback}
               onChangeLeague={handleChangeMultipleLeague}
               onChangeCount={(cnt) => setSelectedMultipleCount(cnt)}
               onChangeDayFilter={handleChangeMultipleDayFilter}
+              onToggleAiTips={handleToggleAiTips}
+              onRecalibrateAi={() => {
+                if (multipleTip) {
+                  void calibrateMultipleTipWithAi(multipleTip, true);
+                }
+              }}
               onRefresh={() =>
                 fetchMultipleTip(
                   selectedMultipleLeague,
@@ -2310,6 +2878,10 @@ export default function App() {
             </div>
 
             {analysis && model && (
+              <QuickMarketTips analysis={analysis} model={model} />
+            )}
+
+            {analysis && model && (
               <div ref={modulesDetailsRef} className="space-y-4 pt-1">
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
                   <div className="flex items-center gap-2 min-w-0">
@@ -2351,6 +2923,13 @@ export default function App() {
                       away: analysis.data.module5Context.contextualImpactAway ?? 0,
                     })
                   }
+                  onChangeWeights={(nextWeights) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      recentFormWeight: nextWeights.recentFormWeight,
+                      homeAdvantageMultiplier: nextWeights.homeAdvantageMultiplier,
+                    }))
+                  }
                 />
               </div>
             )}
@@ -2362,6 +2941,7 @@ export default function App() {
           <HistoryView
             history={history}
             multipleHistory={multipleHistory}
+            dailyBetsMatches={dailyBets?.matches}
             initialSection={historyInitialSection}
             isCheckingMultipleResults={isCheckingMultipleResults}
             multipleCheckMessage={multipleCheckMessage}
@@ -2374,6 +2954,7 @@ export default function App() {
             onLoadSnapshot={handleLoadSnapshot}
             onUpdateMultipleLegStatus={handleUpdateMultipleLegStatus}
             onResolveMultipleTip={handleResolveMultipleTip}
+            onCashOutSlip={handleCashOutSlip}
             onDeleteMultipleItem={handleDeleteMultipleItem}
             onCheckMultipleResults={handleCheckMultipleResults}
             onImportBetSlip={handleImportBetSlip}

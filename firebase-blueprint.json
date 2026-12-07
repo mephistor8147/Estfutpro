@@ -290,9 +290,25 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "won", "lost"],
+          "enum": ["pending", "won", "lost", "cashed_out"],
           "description": "Status consolidado do bilhete.",
           "maxLength": 20
+        },
+        "betType": {
+          "type": "string",
+          "enum": ["single", "multiple", "sgp"],
+          "description": "Modalidade do bilhete (simples, múltipla ou Criar Aposta/SGP).",
+          "maxLength": 20
+        },
+        "cashedOutAmount": {
+          "type": "number",
+          "description": "Valor recebido no encerramento antecipado via Cash-Out em BRL."
+        },
+        "cashedOutAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data ISO em que o Cash-Out foi confirmado.",
+          "maxLength": 64
         },
         "source": {
           "type": "string",

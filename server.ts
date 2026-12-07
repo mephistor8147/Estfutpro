@@ -9,6 +9,8 @@ import type {
 } from './src/types/football.js';
 import {
   analyzeMatchService,
+  calibrateMultipleTipWithAiService,
+  calibrateSuperCombinedTipWithAiService,
   checkMultipleResultsService,
   getDailyBettingMatchesService,
   getFixturesService,
@@ -213,6 +215,60 @@ async function startServer() {
         'Não foi possível calcular a Super Dica Combinada agora.'
       );
       console.error('Error building super combined tip:', error?.message || error);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/tips-ai-calibrate', async (req, res) => {
+    try {
+      const tip = req.body?.tip;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const feedback =
+        req.body?.feedback && typeof req.body.feedback === 'object'
+          ? req.body.feedback
+          : undefined;
+      if (!tip || !Array.isArray(tip?.legs) || tip.legs.length === 0) {
+        res.status(400).json({ error: 'Envie uma dica válida para calibração por IA.' });
+        return;
+      }
+      const calibrated = await calibrateMultipleTipWithAiService(
+        tip,
+        forceRefresh,
+        feedback
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(calibrated);
+    } catch (error: any) {
+      const { status, message } = resolveApiError(
+        error,
+        'Não foi possível calibrar as dicas com IA para os campeonatos agora.'
+      );
+      if (status !== 429) {
+        console.error('Error calibrating multiple tip with AI:', error?.message || error);
+      }
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/super-tip-ai-calibrate', async (req, res) => {
+    try {
+      const tip = req.body?.tip;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      if (!tip || !Array.isArray(tip?.multiMatchLegs) || tip.multiMatchLegs.length === 0) {
+        res.status(400).json({ error: 'Envie uma Super Dica válida para calibração por IA.' });
+        return;
+      }
+      const calibrated = await calibrateSuperCombinedTipWithAiService(tip, forceRefresh);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(calibrated);
+    } catch (error: any) {
+      const { status, message } = resolveApiError(
+        error,
+        'Não foi possível calibrar a Super Dica com IA agora.'
+      );
+      if (status !== 429) {
+        console.error('Error calibrating super tip with AI:', error?.message || error);
+      }
       res.status(status).json({ error: message });
     }
   });

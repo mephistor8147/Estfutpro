@@ -21,6 +21,10 @@ export interface TeamLastFiveStats {
   avgGoalsConceded: number;
   homeSummary: string | null;
   awaySummary: string | null;
+  venueFilteredSummary?: string | null;
+  venueMatchesCount?: number;
+  venueAvgGoalsScored?: number | null;
+  venueAvgGoalsConceded?: number | null;
 }
 
 export interface HeadToHeadMatch {
@@ -54,6 +58,11 @@ export interface TeamStandingsStats {
   winPercentage: number | null;
   homeRecord: string | null;
   awayRecord: string | null;
+  homeAttackAvg?: number | null;
+  homeConcededAvg?: number | null;
+  awayAttackAvg?: number | null;
+  awayConcededAvg?: number | null;
+  leagueAvgGoalsPerTeam?: number | null;
 }
 
 export interface TeamComplementaryStats {
@@ -65,6 +74,20 @@ export interface TeamComplementaryStats {
   bttsPct: number | null;
   over15Pct: number | null;
   over25Pct: number | null;
+  avgXg?: number | null;
+  avgXga?: number | null;
+  goalsMinusXg?: number | null;
+  regressionAlert?: string | null;
+  avgShotsConceded?: number | null;
+  avgShotsOnTargetConceded?: number | null;
+  avgCornersConceded?: number | null;
+  venueShotsOnTargetAvg?: number | null;
+  venueShotsOnTargetConcededAvg?: number | null;
+  firstHalfGoalPct?: number | null;
+  firstHalfConcededPct?: number | null;
+  over05HtPct?: number | null;
+  lateGoalsScoredPct?: number | null;
+  lateGoalsConcededPct?: number | null;
 }
 
 export interface TeamContextFactors {
@@ -77,10 +100,24 @@ export interface TeamContextFactors {
 export interface MatchContextFactors {
   homeAdvantageNote: string | null;
   matchImportance: string | null;
+  mustWinHome?: string | null;
+  mustWinAway?: string | null;
+  scheduleCongestionHome?: string | null;
+  scheduleCongestionAway?: string | null;
   homeTeamContext: TeamContextFactors;
   awayTeamContext: TeamContextFactors;
   contextualImpactHome: number; // -0.35 to +0.35 goal expectancy adjustment
   contextualImpactAway: number; // -0.35 to +0.35 goal expectancy adjustment
+}
+
+export interface BookmakerMarketOdds {
+  provider: string;
+  homeOdd: number | null;
+  drawOdd: number | null;
+  awayOdd: number | null;
+  overUnderLine?: number | null;
+  overOdd?: number | null;
+  underOdd?: number | null;
 }
 
 export interface TeamIdentity {
@@ -97,6 +134,7 @@ export interface MatchAnalysisData {
   matchDateInfo: string | null;
   homeTeam: TeamIdentity;
   awayTeam: TeamIdentity;
+  bookmakerOdds?: BookmakerMarketOdds | null;
   module1LastFive: {
     home: TeamLastFiveStats;
     away: TeamLastFiveStats;
@@ -120,6 +158,16 @@ export interface ScorelineProbability {
   probability: number; // 0..100
 }
 
+export interface ValueBetComparison {
+  market: string;
+  modelProbPct: number;
+  fairOdd: number;
+  bookmakerOdd: number;
+  bookmakerImpliedPct: number;
+  edgePct: number;
+  isValue: boolean;
+}
+
 export interface PoissonModelResult {
   expectedGoalsHome: number;
   expectedGoalsAway: number;
@@ -129,6 +177,9 @@ export interface PoissonModelResult {
   over15Pct: number;
   over25Pct: number;
   bttsPct: number;
+  over05HtPct?: number;
+  lateGoal70PlusPct?: number;
+  valueBets?: ValueBetComparison[];
   mostLikelyScore: {
     homeGoals: number;
     awayGoals: number;
@@ -148,6 +199,9 @@ export interface PoissonModelResult {
     homeAdvantageBoost: number;
     contextualDeltaHome: number;
     contextualDeltaAway: number;
+    xgAdjustmentHome?: number;
+    xgAdjustmentAway?: number;
+    venueSplitApplied?: boolean;
   };
 }
 
@@ -303,7 +357,57 @@ export interface UserAccountRecord {
   updatedAt: string;
 }
 
-export type BettingMarketKey = 'home' | 'draw' | 'away' | 'over25' | 'btts';
+export type BettingMarketKey =
+  | 'home'
+  | 'draw'
+  | 'away'
+  | 'dc_1x'
+  | 'dc_x2'
+  | 'dc_12'
+  | 'over15'
+  | 'under15'
+  | 'over25'
+  | 'under25'
+  | 'over35'
+  | 'under35'
+  | 'btts'
+  | 'btts_no'
+  | 'cards_over35'
+  | 'cards_under35'
+  | 'cards_over45'
+  | 'cards_under45'
+  | 'cards_over55'
+  | 'cards_under55'
+  | 'corners_over85'
+  | 'corners_under85'
+  | 'corners_over95'
+  | 'corners_under95'
+  | 'corners_over105'
+  | 'corners_under105'
+  | 'next_goal_home'
+  | 'next_goal_none'
+  | 'next_goal_away';
+
+export interface OverUnderLineOdds {
+  line: string;
+  overKey: BettingMarketKey;
+  underKey: BettingMarketKey;
+  overLabel: string;
+  underLabel: string;
+  overProbPct: number;
+  underProbPct: number;
+  overOdd: number;
+  underOdd: number;
+}
+
+export interface LiveNextGoalMarket {
+  homeProbPct: number;
+  noGoalProbPct: number;
+  awayProbPct: number;
+  homeOdd: number;
+  noGoalOdd: number;
+  awayOdd: number;
+}
 
 export interface DailyBetOddsMatch {
   eventId: string;
@@ -314,6 +418,8 @@ export interface DailyBetOddsMatch {
   timestamp: number;
   state: MatchLiveState;
   clock?: string;
+  liveMinute?: number;
+  liveMarketsLocked?: boolean;
   statusDetail: string;
   homeTeam: string;
   awayTeam: string;
@@ -327,24 +433,52 @@ export interface DailyBetOddsMatch {
   awayScore?: number;
   expectedGoalsHome: number;
   expectedGoalsAway: number;
+  expectedCardsTotal?: number | null;
+  expectedCornersTotal?: number | null;
   probabilities: {
     homeWinPct: number;
     drawPct: number;
     awayWinPct: number;
+    dcHomePct: number;
+    dcAwayPct: number;
+    dc12Pct: number;
+    over15Pct: number;
+    under15Pct: number;
     over25Pct: number;
+    under25Pct: number;
+    over35Pct: number;
+    under35Pct: number;
     bttsPct: number;
+    bttsNoPct: number;
   };
   odds: {
     home: number;
     draw: number;
     away: number;
+    dc_1x: number;
+    dc_x2: number;
+    dc_12: number;
+    over15: number;
+    under15: number;
     over25: number;
+    under25: number;
+    over35: number;
+    under35: number;
     btts: number;
+    btts_no: number;
   };
+  nextGoal?: LiveNextGoalMarket;
+  liveSettledMarkets?: Partial<Record<BettingMarketKey, 'won' | 'lost' | 'locked'>>;
+  cardsLines?: OverUnderLineOdds[];
+  cornersLines?: OverUnderLineOdds[];
   oddsSource: 'espn_model' | 'poisson_calibrated';
   recommendedMarket: string;
   recommendedOdd: number;
   recommendedProbPct: number;
+  valueEdgePct?: number | null;
+  bookmakerOddForBestValue?: number | null;
+  fairOddForBestValue?: number | null;
+  bestValueMarket?: string | null;
 }
 
 export interface DailyBetsResponse {
@@ -379,7 +513,62 @@ export interface SuggestedFixture {
 
 export type MultipleDayFilter = 'all' | 'today' | 'tomorrow';
 export type MultipleLegStatus = 'pending' | 'won' | 'lost';
-export type MultipleTipStatus = 'pending' | 'won' | 'lost';
+export type MultipleTipStatus = 'pending' | 'won' | 'lost' | 'cashed_out';
+export type MultipleBetType = 'single' | 'multiple' | 'sgp';
+export type TipRiskLevel = 'baixo' | 'moderado' | 'alto';
+
+export type TipAccuracyFeedbackRating =
+  | 'accurate'
+  | 'overestimated'
+  | 'underestimated'
+  | 'high_goals_miss'
+  | 'upsets_heavy';
+
+export interface CompetitionVariableWeights {
+  recentFormWeight: number;
+  homeAdvantageMultiplier: number;
+  standingsMotivationWeight: number;
+  injuriesRotationWeight: number;
+  marketCautionFloorPct: number;
+}
+
+export interface CompetitionFeedbackPreference {
+  leagueSlug: string;
+  competitionLabel: string;
+  rating: TipAccuracyFeedbackRating | null;
+  note?: string;
+  weights: CompetitionVariableWeights;
+  updatedAt: string;
+  aiAdjusted?: boolean;
+}
+
+export interface TipCalibrationHistoricalStats {
+  totalSlips: number;
+  wonSlips: number;
+  lostSlips: number;
+  wonLegs: number;
+  lostLegs: number;
+  hitRatePct: number | null;
+  competitionSlips: number;
+  competitionWonLegs: number;
+  competitionLostLegs: number;
+  competitionHitRatePct: number | null;
+  weakMarkets: Array<{
+    marketType: string;
+    won: number;
+    lost: number;
+    hitRatePct: number;
+  }>;
+}
+
+export interface TipCalibrationFeedbackPayload {
+  leagueSlug: string;
+  competitionLabel: string;
+  rating?: TipAccuracyFeedbackRating | null;
+  note?: string;
+  preferredWeights?: Partial<CompetitionVariableWeights>;
+  historicalStats: TipCalibrationHistoricalStats;
+}
 
 export interface SerieAMultipleLeg {
   eventId?: string;
@@ -399,6 +588,12 @@ export interface SerieAMultipleLeg {
   expectedGoalsHome: number;
   expectedGoalsAway: number;
   rationale: string;
+  aiCalibrated?: boolean;
+  championshipContext?: string;
+  riskLevel?: TipRiskLevel;
+  originalMarketLabel?: string;
+  originalProbabilityPct?: number;
+  aiConfidenceShiftPct?: number;
 }
 
 export interface SerieAMultipleTip {
@@ -412,6 +607,12 @@ export interface SerieAMultipleTip {
   combinedProbabilityPct: number;
   fairOddEstimate: number;
   sourceUrl: string;
+  aiEnhanced?: boolean;
+  aiSummary?: string;
+  aiUpdatedAt?: string;
+  aiSources?: GroundingSource[];
+  appliedCompetitionWeights?: CompetitionVariableWeights;
+  aiWeightAdjustmentReason?: string;
 }
 
 export type SuperTipMarketCategory =
@@ -467,6 +668,10 @@ export interface SuperCombinedTip {
   multiMatchFairOdd: number;
   sameGameCombos: SuperSameGameCombo[];
   sourceUrl: string;
+  aiEnhanced?: boolean;
+  aiSummary?: string;
+  aiUpdatedAt?: string;
+  aiSources?: GroundingSource[];
 }
 
 export interface MultipleHistoryLeg extends SerieAMultipleLeg {
@@ -493,6 +698,9 @@ export interface MultipleHistoryItem {
   stake: number;
   potentialReturn: number;
   status: MultipleTipStatus;
+  betType?: MultipleBetType;
+  cashedOutAmount?: number;
+  cashedOutAt?: string;
   resolvedAt?: string;
   source?: 'tip' | 'image';
   bookmaker?: string;

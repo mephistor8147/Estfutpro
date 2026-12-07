@@ -1,10 +1,13 @@
 import type {
   AnalysisResponsePayload,
+  BettingMarketKey,
+  BookmakerMarketOdds,
   ChampionshipScope,
   DailyBetOddsMatch,
   DailyBetsResponse,
   GroundingSource,
   HeadToHeadMatch,
+  LiveNextGoalMarket,
   LiveScoreMatchResult,
   LiveScoreQueryItem,
   MatchAnalysisData,
@@ -12,6 +15,7 @@ import type {
   MatchOutcome,
   MultipleDayFilter,
   MultipleLegStatus,
+  OverUnderLineOdds,
   ParsedBetSlipLeg,
   RecentMatchItem,
   SearchPreferences,
@@ -27,7 +31,12 @@ import type {
   TeamLastFiveStats,
   TeamStandingsStats,
 } from '../types/football.js';
-import { calculatePoissonModel, poissonPmf } from './poisson.js';
+import {
+  calculatePoissonModel,
+  computePoissonMarketsFromLambdas,
+  poissonPmf,
+} from './poisson.js';
+import { computeLiveInPlayMarkets } from './sportsbookEngine.js';
 
 interface EspnSearchTeam {
   id: string;
@@ -38,6 +47,51 @@ interface EspnSearchTeam {
   defaultLeagueSlug: string;
   leagueName?: string;
   logoUrl?: string;
+}
+
+const MATCH_AI_CONTEXT_TTL_MS = 45 * 60 * 1000;
+const multipleMatchContextCache = new Map<
+  string,
+  { analysisData: MatchAnalysisData; expiresAt: number }
+>();
+
+function saveMultipleMatchContextForAi(
+  leagueSlug: string,
+  eventId: string,
+  analysisData: MatchAnalysisData
+): void {
+  const expiresAt = Date.now() + MATCH_AI_CONTEXT_TTL_MS;
+  if (eventId) {
+    multipleMatchContextCache.set(`ev:${leagueSlug}:${eventId}`, {
+      analysisData,
+      expiresAt,
+    });
+  }
+  const pairKey = `nm:${analysisData.homeTeam.name.trim().toLowerCase()}::${analysisData.awayTeam.name.trim().toLowerCase()}`;
+  multipleMatchContextCache.set(pairKey, { analysisData, expiresAt });
+}
+
+export function getMultipleMatchContextForAi(
+  leagueSlug?: string,
+  eventId?: string,
+  homeTeam?: string,
+  awayTeam?: string
+): MatchAnalysisData | null {
+  const now = Date.now();
+  if (leagueSlug && eventId) {
+    const byEvent = multipleMatchContextCache.get(`ev:${leagueSlug}:${eventId}`);
+    if (byEvent && byEvent.expiresAt > now) {
+      return byEvent.analysisData;
+    }
+  }
+  if (homeTeam && awayTeam) {
+    const pairKey = `nm:${homeTeam.trim().toLowerCase()}::${awayTeam.trim().toLowerCase()}`;
+    const byName = multipleMatchContextCache.get(pairKey);
+    if (byName && byName.expiresAt > now) {
+      return byName.analysisData;
+    }
+  }
+  return null;
 }
 
 const LEAGUE_SLUG_MAP: { match: RegExp; slug: string; label: string }[] = [
@@ -469,7 +523,8 @@ function buildRecordSummary(events: ParsedScheduleEvent[]): string | null {
 
 function buildLastFiveStats(
   completedNewestFirst: ParsedScheduleEvent[],
-  competitionName: string
+  competitionName: string,
+  targetVenue?: 'Casa' | 'Fora'
 ): TeamLastFiveStats {
   const last5 = completedNewestFirst.slice(0, 5);
   const matches: RecentMatchItem[] = last5.map((ev) => ({
@@ -492,6 +547,32 @@ function buildLastFiveStats(
   const homeGames = completedNewestFirst.filter((e) => e.isHome);
   const awayGames = completedNewestFirst.filter((e) => !e.isHome);
 
+  let venueFilteredSummary: string | null = null;
+  let venueMatchesCount: number | undefined;
+  let venueAvgGoalsScored: number | null = null;
+  let venueAvgGoalsConceded: number | null = null;
+
+  if (targetVenue) {
+    const venuePool = targetVenue === 'Casa' ? homeGames : awayGames;
+    const venueSlice = venuePool.slice(0, 5);
+    venueMatchesCount = venueSlice.length;
+    venueFilteredSummary = buildRecordSummary(venueSlice);
+    if (venueSlice.length > 0) {
+      venueAvgGoalsScored = Number(
+        (
+          venueSlice.reduce((sum, ev) => sum + ev.teamScore, 0) /
+          venueSlice.length
+        ).toFixed(2)
+      );
+      venueAvgGoalsConceded = Number(
+        (
+          venueSlice.reduce((sum, ev) => sum + ev.opponentScore, 0) /
+          venueSlice.length
+        ).toFixed(2)
+      );
+    }
+  }
+
   return {
     matches,
     wins,
@@ -503,14 +584,47 @@ function buildLastFiveStats(
     avgGoalsConceded: Number((goalsConceded / denom).toFixed(2)),
     homeSummary: buildRecordSummary(homeGames),
     awaySummary: buildRecordSummary(awayGames),
+    venueFilteredSummary,
+    venueMatchesCount,
+    venueAvgGoalsScored,
+    venueAvgGoalsConceded,
   };
+}
+
+function estimateShotQualityXg(
+  totalShots: number | null,
+  shotsOnTarget: number | null,
+  blockedShots: number | null,
+  wonCorners: number | null
+): number | null {
+  if (totalShots === null || shotsOnTarget === null) return null;
+  const blocked = Math.max(0, blockedShots ?? 0);
+  const corners = Math.max(0, wonCorners ?? 0);
+  const offTarget = Math.max(0, totalShots - shotsOnTarget - blocked);
+  const raw = shotsOnTarget * 0.285 + offTarget * 0.045 + blocked * 0.03 + corners * 0.02;
+  return Number(Math.min(4.5, Math.max(0.15, raw)).toFixed(2));
+}
+
+function parseClockTiming(clockDisplay: unknown): {
+  isFirstHalf: boolean;
+  isLate70Plus: boolean;
+} {
+  const raw = String(clockDisplay || '').trim();
+  if (!raw) return { isFirstHalf: false, isLate70Plus: false };
+  const base = parseInt(raw, 10);
+  if (!Number.isFinite(base)) return { isFirstHalf: false, isLate70Plus: false };
+  const isFirstHalfStoppage = /^45\s*'?\s*\+/i.test(raw);
+  const isFirstHalf = isFirstHalfStoppage || base <= 45;
+  const isLate70Plus = !isFirstHalfStoppage && base >= 70;
+  return { isFirstHalf, isLate70Plus };
 }
 
 async function fetchBoxscoreAverages(
   leagueSlug: string,
   teamId: string,
   recentEvents: ParsedScheduleEvent[],
-  allSeasonCompleted: ParsedScheduleEvent[]
+  allSeasonCompleted: ParsedScheduleEvent[],
+  targetIsHome?: boolean
 ): Promise<TeamComplementaryStats> {
   const totalSeason = allSeasonCompleted.length;
   let bttsPct: number | null = null;
@@ -533,58 +647,190 @@ async function fetchBoxscoreAverages(
     over25Pct = Math.round((o25Count / totalSeason) * 100);
   }
 
-  const targetIds = recentEvents.slice(0, 5).map((e) => e.id);
+  const recentFive = recentEvents.slice(0, 5);
+  const targetMap = new Map<string, ParsedScheduleEvent>();
+  for (const ev of recentFive) {
+    if (ev.id) targetMap.set(ev.id, ev);
+  }
+  if (targetIsHome !== undefined) {
+    const venueSpecific = allSeasonCompleted
+      .filter((e) => e.isHome === targetIsHome)
+      .slice(0, 4);
+    for (const ev of venueSpecific) {
+      if (ev.id && !targetMap.has(ev.id)) {
+        targetMap.set(ev.id, ev);
+      }
+    }
+  }
+
+  const targetEvents = Array.from(targetMap.values()).slice(0, 7);
   const summaries = await Promise.all(
-    targetIds.map((id) =>
+    targetEvents.map((ev) =>
       fetchJson<any>(
-        `https://site.api.espn.com/apis/site/v2/sports/soccer/${leagueSlug}/summary?event=${id}`,
+        `https://site.api.espn.com/apis/site/v2/sports/soccer/${leagueSlug}/summary?event=${ev.id}`,
         6000
       )
     )
   );
 
   const corners: number[] = [];
+  const cornersConceded: number[] = [];
   const cards: number[] = [];
   const shots: number[] = [];
+  const shotsConceded: number[] = [];
   const shotsOnTarget: number[] = [];
+  const shotsOnTargetConceded: number[] = [];
+  const venueShotsOnTarget: number[] = [];
+  const venueShotsOnTargetConceded: number[] = [];
   const possession: number[] = [];
+  const xgList: number[] = [];
+  const xgaList: number[] = [];
+  const actualScoredForXg: number[] = [];
+  let winsInXgSample = 0;
 
-  for (const sum of summaries) {
+  let timedMatchesCount = 0;
+  let htMatchesWithGoal = 0;
+  let totalTeamGoalsTimed = 0;
+  let teamHtGoals = 0;
+  let teamLateGoals = 0;
+  let totalOppGoalsTimed = 0;
+  let oppHtGoals = 0;
+  let oppLateGoals = 0;
+
+  summaries.forEach((sum, idx) => {
+    const ev = targetEvents[idx];
     const teamsBox = sum?.boxscore?.teams;
-    if (!Array.isArray(teamsBox)) continue;
-    const myBox = teamsBox.find((t: any) => String(t?.team?.id) === String(teamId));
-    if (!myBox || !Array.isArray(myBox.statistics)) continue;
+    if (Array.isArray(teamsBox)) {
+      const myBox = teamsBox.find((t: any) => String(t?.team?.id) === String(teamId));
+      const oppBox = teamsBox.find((t: any) => String(t?.team?.id) !== String(teamId));
 
-    const getVal = (statName: string): number | null => {
-      const s = myBox.statistics.find((x: any) => x?.name === statName);
-      if (!s) return null;
-      const n = Number(s.displayValue ?? s.value);
-      return Number.isFinite(n) ? n : null;
-    };
+      const getValFromBox = (box: any, statName: string): number | null => {
+        if (!box || !Array.isArray(box.statistics)) return null;
+        const s = box.statistics.find((x: any) => x?.name === statName);
+        if (!s) return null;
+        const n = Number(s.displayValue ?? s.value);
+        return Number.isFinite(n) ? n : null;
+      };
 
-    const c = getVal('wonCorners');
-    if (c !== null) corners.push(c);
+      if (myBox && Array.isArray(myBox.statistics)) {
+        const c = getValFromBox(myBox, 'wonCorners');
+        if (c !== null) corners.push(c);
 
-    const yc = getVal('yellowCards');
-    const rc = getVal('redCards');
-    if (yc !== null || rc !== null) {
-      cards.push((yc ?? 0) + (rc ?? 0));
+        const yc = getValFromBox(myBox, 'yellowCards');
+        const rc = getValFromBox(myBox, 'redCards');
+        if (yc !== null || rc !== null) {
+          cards.push((yc ?? 0) + (rc ?? 0));
+        }
+
+        const sh = getValFromBox(myBox, 'totalShots');
+        if (sh !== null) shots.push(sh);
+
+        const sot = getValFromBox(myBox, 'shotsOnTarget');
+        if (sot !== null) {
+          shotsOnTarget.push(sot);
+          if (targetIsHome !== undefined && ev.isHome === targetIsHome) {
+            venueShotsOnTarget.push(sot);
+          }
+        }
+
+        const poss = getValFromBox(myBox, 'possessionPct');
+        if (poss !== null) possession.push(poss);
+
+        const blk = getValFromBox(myBox, 'blockedShots');
+        const estXg = estimateShotQualityXg(sh, sot, blk, c);
+        if (estXg !== null) {
+          xgList.push(estXg);
+          actualScoredForXg.push(ev.teamScore);
+          if (ev.outcome === 'V') winsInXgSample += 1;
+        }
+      }
+
+      if (oppBox && Array.isArray(oppBox.statistics)) {
+        const oc = getValFromBox(oppBox, 'wonCorners');
+        if (oc !== null) cornersConceded.push(oc);
+
+        const osh = getValFromBox(oppBox, 'totalShots');
+        if (osh !== null) shotsConceded.push(osh);
+
+        const osot = getValFromBox(oppBox, 'shotsOnTarget');
+        if (osot !== null) {
+          shotsOnTargetConceded.push(osot);
+          if (targetIsHome !== undefined && ev.isHome === targetIsHome) {
+            venueShotsOnTargetConceded.push(osot);
+          }
+        }
+
+        const oblk = getValFromBox(oppBox, 'blockedShots');
+        const estXga = estimateShotQualityXg(osh, osot, oblk, oc);
+        if (estXga !== null) {
+          xgaList.push(estXga);
+        }
+      }
     }
 
-    const sh = getVal('totalShots');
-    if (sh !== null) shots.push(sh);
+    const keyEvents = Array.isArray(sum?.keyEvents) ? sum.keyEvents : [];
+    const totalMatchGoals = ev.teamScore + ev.opponentScore;
+    const goalEvents = keyEvents.filter(
+      (ke: any) =>
+        ke?.scoringPlay === true ||
+        /goal|gol/i.test(String(ke?.type?.text || ''))
+    );
 
-    const sot = getVal('shotsOnTarget');
-    if (sot !== null) shotsOnTarget.push(sot);
+    if (totalMatchGoals === 0 || goalEvents.length > 0) {
+      timedMatchesCount += 1;
+      let matchHadHtGoal = false;
+      for (const ge of goalEvents) {
+        const timing = parseClockTiming(ge?.clock?.displayValue);
+        const scorerTeamId = String(ge?.team?.id || '');
+        const isMyGoal = scorerTeamId === String(teamId);
 
-    const poss = getVal('possessionPct');
-    if (poss !== null) possession.push(poss);
-  }
+        if (timing.isFirstHalf) {
+          matchHadHtGoal = true;
+        }
 
-  const avg = (arr: number[]): number | null =>
+        if (isMyGoal) {
+          totalTeamGoalsTimed += 1;
+          if (timing.isFirstHalf) teamHtGoals += 1;
+          if (timing.isLate70Plus) teamLateGoals += 1;
+        } else if (scorerTeamId) {
+          totalOppGoalsTimed += 1;
+          if (timing.isFirstHalf) oppHtGoals += 1;
+          if (timing.isLate70Plus) oppLateGoals += 1;
+        }
+      }
+      if (matchHadHtGoal) htMatchesWithGoal += 1;
+    }
+  });
+
+  const avg = (arr: number[], decimals = 1): number | null =>
     arr.length > 0
-      ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1))
+      ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(decimals))
       : null;
+
+  const avgXg = avg(xgList, 2);
+  const avgXga = avg(xgaList, 2);
+  const actualAvgForXg = avg(actualScoredForXg, 2);
+  const goalsMinusXg =
+    avgXg !== null && actualAvgForXg !== null && actualScoredForXg.length >= 2
+      ? Number((actualAvgForXg - avgXg).toFixed(2))
+      : null;
+
+  let regressionAlert: string | null = null;
+  if (goalsMinusXg !== null && goalsMinusXg >= 0.45) {
+    regressionAlert =
+      'Superperformance ofensiva: marca bem acima do xG criado (risco de regressão).';
+  } else if (goalsMinusXg !== null && goalsMinusXg <= -0.45) {
+    regressionAlert =
+      'Subperformance ofensiva: gera bom volume de xG, mas finaliza abaixo da média esperada.';
+  } else if (
+    avgXg !== null &&
+    avgXga !== null &&
+    avgXga - avgXg >= 0.4 &&
+    winsInXgSample >= 2
+  ) {
+    regressionAlert =
+      'Vitórias recentes com xGA maior que xG (cedeu mais chances claras): atenção à regressão defensiva.';
+  }
 
   return {
     avgCorners: avg(corners),
@@ -595,7 +841,78 @@ async function fetchBoxscoreAverages(
     bttsPct,
     over15Pct,
     over25Pct,
+    avgXg,
+    avgXga,
+    goalsMinusXg,
+    regressionAlert,
+    avgShotsConceded: avg(shotsConceded),
+    avgShotsOnTargetConceded: avg(shotsOnTargetConceded),
+    avgCornersConceded: avg(cornersConceded),
+    venueShotsOnTargetAvg: avg(venueShotsOnTarget),
+    venueShotsOnTargetConcededAvg: avg(venueShotsOnTargetConceded),
+    firstHalfGoalPct:
+      totalTeamGoalsTimed >= 2
+        ? Math.round((teamHtGoals / totalTeamGoalsTimed) * 100)
+        : null,
+    firstHalfConcededPct:
+      totalOppGoalsTimed >= 2
+        ? Math.round((oppHtGoals / totalOppGoalsTimed) * 100)
+        : null,
+    over05HtPct:
+      timedMatchesCount >= 2
+        ? Math.round((htMatchesWithGoal / timedMatchesCount) * 100)
+        : null,
+    lateGoalsScoredPct:
+      totalTeamGoalsTimed >= 2
+        ? Math.round((teamLateGoals / totalTeamGoalsTimed) * 100)
+        : null,
+    lateGoalsConcededPct:
+      totalOppGoalsTimed >= 2
+        ? Math.round((oppLateGoals / totalOppGoalsTimed) * 100)
+        : null,
   };
+}
+
+function computeVenueGoalAverages(completed: ParsedScheduleEvent[]): {
+  homeAttackAvg: number | null;
+  homeConcededAvg: number | null;
+  awayAttackAvg: number | null;
+  awayConcededAvg: number | null;
+} {
+  const homeGames = completed.filter((m) => m.isHome);
+  const awayGames = completed.filter((m) => !m.isHome);
+  const avgFor = (list: ParsedScheduleEvent[], isAttack: boolean): number | null => {
+    if (list.length < 3) return null;
+    const sum = list.reduce(
+      (acc, m) => acc + (isAttack ? m.teamScore : m.opponentScore),
+      0
+    );
+    return Number((sum / list.length).toFixed(2));
+  };
+  return {
+    homeAttackAvg: avgFor(homeGames, true),
+    homeConcededAvg: avgFor(homeGames, false),
+    awayAttackAvg: avgFor(awayGames, true),
+    awayConcededAvg: avgFor(awayGames, false),
+  };
+}
+
+function computeLeagueAvgGoalsFromEntries(entries: any[]): number | null {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  let totalGoals = 0;
+  let totalGames = 0;
+  for (const entry of entries) {
+    if (!Array.isArray(entry?.stats)) continue;
+    const played = getStatValue(entry.stats, 'gamesPlayed');
+    const goalsFor = getStatValue(entry.stats, 'pointsFor');
+    if (played && played > 0 && goalsFor !== null && goalsFor >= 0) {
+      totalGames += played;
+      totalGoals += goalsFor;
+    }
+  }
+  if (totalGames < 20) return null;
+  const avg = totalGoals / totalGames;
+  return Number(Math.min(2.05, Math.max(0.85, avg)).toFixed(2));
 }
 
 function buildStandingsFromSchedule(
@@ -615,6 +932,11 @@ function buildStandingsFromSchedule(
       winPercentage: null,
       homeRecord: null,
       awayRecord: null,
+      homeAttackAvg: null,
+      homeConcededAvg: null,
+      awayAttackAvg: null,
+      awayConcededAvg: null,
+      leagueAvgGoalsPerTeam: null,
     };
   }
 
@@ -625,6 +947,7 @@ function buildStandingsFromSchedule(
   const points = wins * 3 + draws;
   const goalsFor = completed.reduce((acc, m) => acc + m.teamScore, 0);
   const goalsAgainst = completed.reduce((acc, m) => acc + m.opponentScore, 0);
+  const venueAvgs = computeVenueGoalAverages(completed);
 
   return {
     position: null,
@@ -639,6 +962,8 @@ function buildStandingsFromSchedule(
     winPercentage: Math.round((points / (played * 3)) * 100),
     homeRecord: buildRecordSummary(completed.filter((m) => m.isHome)),
     awayRecord: buildRecordSummary(completed.filter((m) => !m.isHome)),
+    ...venueAvgs,
+    leagueAvgGoalsPerTeam: null,
   };
 }
 
@@ -969,6 +1294,8 @@ export async function analyzeMatchViaEspn(
     }
   }
 
+  const leagueAvgGoals = computeLeagueAvgGoalsFromEntries(standingEntries);
+
   const extractStanding = (
     teamId: string,
     completedList: ParsedScheduleEvent[]
@@ -976,7 +1303,10 @@ export async function analyzeMatchViaEspn(
     const entry = standingEntries.find((e) => String(e?.team?.id) === String(teamId));
     const fallback = buildStandingsFromSchedule(completedList);
     if (!entry || !Array.isArray(entry.stats)) {
-      return fallback;
+      return {
+        ...fallback,
+        leagueAvgGoalsPerTeam: leagueAvgGoals,
+      };
     }
     const played = getStatValue(entry.stats, 'gamesPlayed') ?? fallback.played;
     const wins = getStatValue(entry.stats, 'wins') ?? fallback.wins;
@@ -1007,6 +1337,11 @@ export async function analyzeMatchViaEspn(
       winPercentage,
       homeRecord: fallback.homeRecord,
       awayRecord: fallback.awayRecord,
+      homeAttackAvg: fallback.homeAttackAvg,
+      homeConcededAvg: fallback.homeConcededAvg,
+      awayAttackAvg: fallback.awayAttackAvg,
+      awayConcededAvg: fallback.awayConcededAvg,
+      leagueAvgGoalsPerTeam: leagueAvgGoals,
     };
   };
 
@@ -1048,11 +1383,73 @@ export async function analyzeMatchViaEspn(
         )
       : null;
 
-  // Complementary stats (corners, cards, shots, possession, BTTS, over 1.5/2.5)
-  const [homeCompStats, awayCompStats] = await Promise.all([
-    fetchBoxscoreAverages(homeLeagueForSchedule, homeInfo.id, homeCompleted, homeCompleted),
-    fetchBoxscoreAverages(awayLeagueForSchedule, awayInfo.id, awayCompleted, awayCompleted),
+  // Complementary stats (xG/xGA, shots/SOT conceded, goal timing HT/70+, corners, cards) & upcoming pickcenter odds/injuries
+  const [homeCompStats, awayCompStats, upcomingSummary] = await Promise.all([
+    fetchBoxscoreAverages(
+      homeLeagueForSchedule,
+      homeInfo.id,
+      homeCompleted,
+      homeCompleted,
+      true
+    ),
+    fetchBoxscoreAverages(
+      awayLeagueForSchedule,
+      awayInfo.id,
+      awayCompleted,
+      awayCompleted,
+      false
+    ),
+    nextClash?.id
+      ? fetchJson<any>(
+          `https://site.api.espn.com/apis/site/v2/sports/soccer/${leagueSlug}/summary?event=${nextClash.id}`,
+          5000
+        )
+      : Promise.resolve(null),
   ]);
+
+  let bookmakerOdds: BookmakerMarketOdds | null = null;
+  const pickCenter = Array.isArray(upcomingSummary?.pickcenter)
+    ? upcomingSummary.pickcenter[0]
+    : null;
+  if (pickCenter) {
+    const homeOdd = moneylineToDecimal(pickCenter?.homeTeamOdds?.moneyLine);
+    const drawOdd = moneylineToDecimal(pickCenter?.drawOdds?.moneyLine);
+    const awayOdd = moneylineToDecimal(pickCenter?.awayTeamOdds?.moneyLine);
+    const ouRaw = Number(pickCenter?.overUnder);
+    const overUnderLine = Number.isFinite(ouRaw) && ouRaw > 0 ? ouRaw : null;
+    const overOdd = moneylineToDecimal(pickCenter?.overOdds);
+    const underOdd = moneylineToDecimal(pickCenter?.underOdds);
+    if (homeOdd || drawOdd || awayOdd || overOdd || underOdd) {
+      bookmakerOdds = {
+        provider: String(pickCenter?.provider?.name || 'Casa ESPN'),
+        homeOdd,
+        drawOdd,
+        awayOdd,
+        overUnderLine,
+        overOdd,
+        underOdd,
+      };
+    }
+  }
+
+  const extractInjuriesForTeam = (tId: string): string[] => {
+    const rawGroups = Array.isArray(upcomingSummary?.injuries)
+      ? upcomingSummary.injuries
+      : [];
+    const group = rawGroups.find((g: any) => String(g?.team?.id) === String(tId));
+    if (!group || !Array.isArray(group.injuries)) return [];
+    return group.injuries
+      .slice(0, 5)
+      .map((inj: any) => {
+        const name = inj?.athlete?.displayName || inj?.athlete?.shortName || '';
+        const status = inj?.status || inj?.type?.description || '';
+        return name ? (status ? `${name} (${status})` : name) : '';
+      })
+      .filter(Boolean);
+  };
+
+  const homeInjuries = extractInjuriesForTeam(homeInfo.id);
+  const awayInjuries = extractInjuriesForTeam(awayInfo.id);
 
   // Rest days calculation
   const calcRestDays = (completedList: ParsedScheduleEvent[]): number | null => {
@@ -1066,13 +1463,60 @@ export async function analyzeMatchViaEspn(
   const homeRest = calcRestDays(homeCompleted);
   const awayRest = calcRestDays(awayCompleted);
 
-  // Subtle objective contextual impact from rest days & table gap
+  const totalStandingTeams = standingEntries.length;
+  const isKnockoutComp =
+    /copa|champions|libertadores|europa|conf|sudamericana/i.test(leagueSlug);
+
+  const deriveMustWin = (
+    teamName: string,
+    standings: TeamStandingsStats
+  ): string | null => {
+    if (isKnockoutComp) {
+      return `${teamName} em mata-mata/copa: alta pressão por resultado e possível exposição tática.`;
+    }
+    if (standings.position !== null && totalStandingTeams >= 10) {
+      if (standings.position >= totalStandingTeams - 3) {
+        return `${teamName} na zona de risco (${standings.position}º): necessidade urgente de vitória tende a abrir o jogo.`;
+      }
+      if (standings.position === 1) {
+        return `${teamName} defendendo a liderança (${standings.position}º).`;
+      }
+      if (standings.position <= 4) {
+        return `${teamName} na briga direta por título ou G-4 (${standings.position}º).`;
+      }
+    }
+    return null;
+  };
+
+  const deriveCongestion = (
+    rest: number | null,
+    isVisitor: boolean
+  ): string | null => {
+    if (rest !== null && rest <= 3) {
+      return isVisitor
+        ? `Descanso curto (${rest}d) somado a deslocamento fora de casa (fadiga/risco de rodízio).`
+        : `Calendário apertado (${rest}d de descanso): possível desgaste físico no 2º tempo.`;
+    }
+    if (rest !== null && rest <= 4 && isVisitor) {
+      return `Viagem como visitante com ${rest} dias entre jogos.`;
+    }
+    return null;
+  };
+
+  const mustWinHome = deriveMustWin(homeInfo.displayName, homeStandings);
+  const mustWinAway = deriveMustWin(awayInfo.displayName, awayStandings);
+  const scheduleCongestionHome = deriveCongestion(homeRest, false);
+  const scheduleCongestionAway = deriveCongestion(awayRest, true);
+
+  // Subtle objective contextual impact from rest days, injuries & relegation exposure
   let contextualImpactHome = 0;
   let contextualImpactAway = 0;
   if (homeRest !== null && awayRest !== null) {
     if (homeRest - awayRest >= 3) contextualImpactHome += 0.08;
     else if (awayRest - homeRest >= 3) contextualImpactAway += 0.08;
   }
+  if (homeInjuries.length >= 2) contextualImpactHome -= 0.06;
+  if (awayInjuries.length >= 2) contextualImpactAway -= 0.06;
 
   const homeHeadline = homeNews?.articles?.[0]?.headline || null;
   const awayHeadline = awayNews?.articles?.[0]?.headline || null;
@@ -1111,8 +1555,8 @@ export async function analyzeMatchViaEspn(
     homeTeam: homeIdentity,
     awayTeam: awayIdentity,
     module1LastFive: {
-      home: buildLastFiveStats(homeCompleted, compLabel),
-      away: buildLastFiveStats(awayCompleted, compLabel),
+      home: buildLastFiveStats(homeCompleted, compLabel, 'Casa'),
+      away: buildLastFiveStats(awayCompleted, compLabel, 'Fora'),
     },
     module2HeadToHead: {
       totalMatchesAnalyzed: h2hEvents.length,
@@ -1131,28 +1575,35 @@ export async function analyzeMatchViaEspn(
       away: awayCompStats,
     },
     module5Context: {
-      homeAdvantageNote: `Mando de campo para ${homeInfo.displayName}${
-        homeStandings.homeRecord ? ` (${homeStandings.homeRecord} em casa)` : ''
+      homeAdvantageNote: `Mando de campo filtrado: ${homeInfo.displayName} em casa${
+        homeStandings.homeRecord ? ` (${homeStandings.homeRecord})` : ''
+      } vs ${awayInfo.displayName} fora${
+        awayStandings.awayRecord ? ` (${awayStandings.awayRecord})` : ''
       }.`,
       matchImportance:
         homeStandings.position && awayStandings.position
           ? `${homeInfo.displayName} (${homeStandings.position}º) × ${awayInfo.displayName} (${awayStandings.position}º) em ${compLabel}.`
           : `Confronto oficial por ${compLabel}.`,
       homeTeamContext: {
-        absencesAndSuspensions: [],
+        absencesAndSuspensions: homeInjuries,
         restDays: homeRest,
         recentCoachChange: null,
         formNote: homeHeadline ? `Notícia recente: ${homeHeadline}` : null,
       },
       awayTeamContext: {
-        absencesAndSuspensions: [],
+        absencesAndSuspensions: awayInjuries,
         restDays: awayRest,
         recentCoachChange: null,
         formNote: awayHeadline ? `Notícia recente: ${awayHeadline}` : null,
       },
       contextualImpactHome: Number(contextualImpactHome.toFixed(2)),
       contextualImpactAway: Number(contextualImpactAway.toFixed(2)),
+      mustWinHome,
+      mustWinAway,
+      scheduleCongestionHome,
+      scheduleCongestionAway,
     },
+    bookmakerOdds,
     dataWarnings,
   };
 
@@ -1934,9 +2385,15 @@ export async function buildMultipleTipViaEspn(
     completedList: ParsedScheduleEvent[]
   ): TeamStandingsStats => {
     const entries = standingsEntriesByLeague.get(slug) || [];
+    const leagueAvgGoals = computeLeagueAvgGoalsFromEntries(entries);
     const entry = entries.find((e) => String(e?.team?.id) === String(teamId));
     const fallback = buildStandingsFromSchedule(completedList);
-    if (!entry || !Array.isArray(entry.stats)) return fallback;
+    if (!entry || !Array.isArray(entry.stats)) {
+      return {
+        ...fallback,
+        leagueAvgGoalsPerTeam: leagueAvgGoals,
+      };
+    }
 
     const played = getStatValue(entry.stats, 'gamesPlayed') ?? fallback.played;
     const wins = getStatValue(entry.stats, 'wins') ?? fallback.wins;
@@ -1967,6 +2424,11 @@ export async function buildMultipleTipViaEspn(
       winPercentage,
       homeRecord: fallback.homeRecord,
       awayRecord: fallback.awayRecord,
+      homeAttackAvg: fallback.homeAttackAvg,
+      homeConcededAvg: fallback.homeConcededAvg,
+      awayAttackAvg: fallback.awayAttackAvg,
+      awayConcededAvg: fallback.awayConcededAvg,
+      leagueAvgGoalsPerTeam: leagueAvgGoals,
     };
   };
 
@@ -1974,7 +2436,7 @@ export async function buildMultipleTipViaEspn(
     timestamp: number;
     score: number;
     leagueSlug: string;
-    marketType: '1X2' | 'DC' | 'O15' | 'O25' | 'BTTS';
+    marketType: '1X2' | 'DC' | 'O15' | 'O25' | 'U35' | 'U25' | 'BTTS';
     leg: SerieAMultipleLeg;
   }
 
@@ -2049,8 +2511,8 @@ export async function buildMultipleTipViaEspn(
         secondaryColor: '#FFFFFF',
       },
       module1LastFive: {
-        home: buildLastFiveStats(homeEvents, match.compLabel),
-        away: buildLastFiveStats(awayEvents, match.compLabel),
+        home: buildLastFiveStats(homeEvents, match.compLabel, 'Casa'),
+        away: buildLastFiveStats(awayEvents, match.compLabel, 'Fora'),
       },
       module2HeadToHead: {
         totalMatchesAnalyzed: h2hEvents.length,
@@ -2107,6 +2569,7 @@ export async function buildMultipleTipViaEspn(
       dataWarnings: [],
     };
 
+    saveMultipleMatchContextForAi(match.leagueSlug, match.eventId, analysisData);
     const poisson = calculatePoissonModel(analysisData);
     const homeLast5 = analysisData.module1LastFive.home;
     const awayLast5 = analysisData.module1LastFive.away;
@@ -2122,111 +2585,182 @@ export async function buildMultipleTipViaEspn(
     }
 
     const options: MarketOption[] = [];
+    const totalXg = poisson.expectedGoalsHome + poisson.expectedGoalsAway;
+    const minTeamXg = Math.min(poisson.expectedGoalsHome, poisson.expectedGoalsAway);
 
-    if (poisson.homeWinPct >= 52) {
-      options.push({
-        marketType: '1X2',
-        marketLabel: `Vitória ${match.homeName}`,
-        probabilityPct: poisson.homeWinPct,
-        score: poisson.homeWinPct + 18,
-        rationale: `${match.homeName} (${homePosStr}) soma ${homeLast5.wins}V nos últimos 5 jogos e xG de ${poisson.expectedGoalsHome.toFixed(2)} em casa contra ${match.awayName} (${awayPosStr}).`,
-      });
+    let under35Raw = 0;
+    for (let i = 0; i <= 8; i++) {
+      const ph = poissonPmf(poisson.expectedGoalsHome, i);
+      for (let j = 0; j <= 8; j++) {
+        if (i + j <= 3) under35Raw += ph * poissonPmf(poisson.expectedGoalsAway, j);
+      }
     }
+    const under35Pct = Math.min(96, Math.max(10, Math.round(under35Raw * 100)));
+    const under25Pct = Math.max(4, 100 - poisson.over25Pct);
+    const bttsNoPct = Math.max(5, 100 - poisson.bttsPct);
 
-    if (poisson.awayWinPct >= 52) {
-      options.push({
-        marketType: '1X2',
-        marketLabel: `Vitória ${match.awayName}`,
-        probabilityPct: poisson.awayWinPct,
-        score: poisson.awayWinPct + 18,
-        rationale: `${match.awayName} (${awayPosStr}) projeta xG de ${poisson.expectedGoalsAway.toFixed(2)} com ${awayLast5.wins}V nas últimas 5 partidas diante de ${match.homeName} (${homePosStr}).`,
-      });
-    }
-
+    // Dupla chance: primary protective market
     const homeDoubleChance = Math.min(96, poisson.homeWinPct + poisson.drawPct);
-    if (homeDoubleChance >= 72) {
+    if (homeDoubleChance >= 68) {
       options.push({
         marketType: 'DC',
         marketLabel: `Dupla chance: ${match.homeName} ou Empate`,
         probabilityPct: homeDoubleChance,
-        score: homeDoubleChance - 5,
-        rationale: `${match.homeName} (${homePosStr}) mantém ${homeDoubleChance}% de probabilidade combinada de pontuar como mandante (xG ${poisson.expectedGoalsHome.toFixed(2)} × ${poisson.expectedGoalsAway.toFixed(2)}).`,
+        score: homeDoubleChance + (homeDoubleChance >= 74 ? 9 : 6),
+        rationale: `${match.homeName} (${homePosStr}) mantém ${homeDoubleChance}% de probabilidade combinada de pontuar em casa (xG ${poisson.expectedGoalsHome.toFixed(2)} × ${poisson.expectedGoalsAway.toFixed(2)}).`,
       });
     }
 
     const awayDoubleChance = Math.min(96, poisson.awayWinPct + poisson.drawPct);
-    if (awayDoubleChance >= 72) {
+    if (awayDoubleChance >= 68) {
       options.push({
         marketType: 'DC',
         marketLabel: `Dupla chance: ${match.awayName} ou Empate`,
         probabilityPct: awayDoubleChance,
-        score: awayDoubleChance - 5,
-        rationale: `${match.awayName} (${awayPosStr}) acumula ${awayLast5.wins}V-${awayLast5.draws}E nos últimos 5 jogos e ${awayDoubleChance}% de chance de sair invicto.`,
+        score: awayDoubleChance + (awayDoubleChance >= 74 ? 9 : 6),
+        rationale: `${match.awayName} (${awayPosStr}) soma ${awayLast5.wins}V-${awayLast5.draws}E nos últimos 5 jogos com ${awayDoubleChance}% de chance de sair invicto.`,
       });
     }
 
-    if (poisson.over25Pct >= 58) {
-      options.push({
-        marketType: 'O25',
-        marketLabel: 'Mais de 2,5 gols',
-        probabilityPct: poisson.over25Pct,
-        score: poisson.over25Pct + 10,
-        rationale: `Expectativa ofensiva combinada de ${(
-          poisson.expectedGoalsHome + poisson.expectedGoalsAway
-        ).toFixed(2)} gols (médias recentes de ${homeLast5.avgGoalsScored} e ${awayLast5.avgGoalsScored} gols marcados).`,
-      });
-    }
-
-    if (poisson.bttsPct >= 58) {
-      options.push({
-        marketType: 'BTTS',
-        marketLabel: 'Ambas marcam: Sim',
-        probabilityPct: poisson.bttsPct,
-        score: poisson.bttsPct + 9,
-        rationale: `Ataques regulares: ${match.homeName} marca ${homeLast5.avgGoalsScored}/jogo e ${match.awayName} marca ${awayLast5.avgGoalsScored}/jogo nas últimas 5 rodadas.`,
-      });
-    }
-
-    if (poisson.over15Pct >= 70) {
+    // Mais de 1,5 gols: safer goal line when offensive volume supports >= 2 goals
+    if (poisson.over15Pct >= 68 && totalXg >= 2.05) {
       options.push({
         marketType: 'O15',
         marketLabel: 'Mais de 1,5 gols',
         probabilityPct: poisson.over15Pct,
-        score: poisson.over15Pct - 6,
-        rationale: `Tendência sólida de gols com soma de xG em ${(
-          poisson.expectedGoalsHome + poisson.expectedGoalsAway
-        ).toFixed(2)} e ${poisson.over15Pct}% na matriz de Poisson.`,
+        score: poisson.over15Pct + (poisson.over15Pct >= 75 ? 7 : 5),
+        rationale: `Tendência sólida de gols com soma de xG em ${totalXg.toFixed(2)} e ${poisson.over15Pct}% na matriz de Poisson.`,
+      });
+    }
+
+    // Menos de 3,5 gols: safe ceiling for tactical/balanced fixtures
+    if (under35Pct >= 72 && totalXg <= 2.55) {
+      options.push({
+        marketType: 'U35',
+        marketLabel: 'Menos de 3,5 gols',
+        probabilityPct: under35Pct,
+        score: under35Pct + 4,
+        rationale: `Ritmo controlado (xG combinado ${totalXg.toFixed(2)}) projeta ${under35Pct}% de chance de até 3 gols na partida.`,
+      });
+    }
+
+    // Vitória seca (1X2): restricted strictly to dominant favorites with wide statistical edge
+    if (
+      poisson.homeWinPct >= 62 &&
+      poisson.homeWinPct - poisson.awayWinPct >= 25 &&
+      poisson.homeWinPct - poisson.drawPct >= 18
+    ) {
+      options.push({
+        marketType: '1X2',
+        marketLabel: `Vitória ${match.homeName}`,
+        probabilityPct: poisson.homeWinPct,
+        score: poisson.homeWinPct + (poisson.homeWinPct >= 70 ? 2 : -3),
+        rationale: `Amplo favoritismo de ${match.homeName} (${homePosStr}): ${homeLast5.wins}V nos últimos 5 jogos e xG ${poisson.expectedGoalsHome.toFixed(2)} × ${poisson.expectedGoalsAway.toFixed(2)}.`,
+      });
+    }
+
+    if (
+      poisson.awayWinPct >= 62 &&
+      poisson.awayWinPct - poisson.homeWinPct >= 25 &&
+      poisson.awayWinPct - poisson.drawPct >= 18
+    ) {
+      options.push({
+        marketType: '1X2',
+        marketLabel: `Vitória ${match.awayName}`,
+        probabilityPct: poisson.awayWinPct,
+        score: poisson.awayWinPct + (poisson.awayWinPct >= 70 ? 2 : -3),
+        rationale: `Superioridade clara de ${match.awayName} (${awayPosStr}): xG ${poisson.expectedGoalsAway.toFixed(2)} × ${poisson.expectedGoalsHome.toFixed(2)} e ${awayLast5.wins}V recentes.`,
+      });
+    }
+
+    // Mais de 2,5 gols: restricted to high-tempo matches
+    if (poisson.over25Pct >= 64 && totalXg >= 2.85) {
+      options.push({
+        marketType: 'O25',
+        marketLabel: 'Mais de 2,5 gols',
+        probabilityPct: poisson.over25Pct,
+        score: poisson.over25Pct - 3,
+        rationale: `Alta projeção ofensiva (${totalXg.toFixed(2)} xG combinados; médias recentes de ${homeLast5.avgGoalsScored} e ${awayLast5.avgGoalsScored} gols).`,
+      });
+    }
+
+    // Menos de 2,5 gols: defensive matchups
+    if (under25Pct >= 64 && totalXg <= 2.02) {
+      options.push({
+        marketType: 'U25',
+        marketLabel: 'Menos de 2,5 gols',
+        probabilityPct: under25Pct,
+        score: under25Pct + 1,
+        rationale: `Equilíbrio defensivo com xG combinado contido em ${totalXg.toFixed(2)} (${under25Pct}% sob 2,5 gols).`,
+      });
+    }
+
+    // Ambas marcam: only when both attacks project solid scoring threat
+    if (poisson.bttsPct >= 64 && minTeamXg >= 1.1) {
+      options.push({
+        marketType: 'BTTS',
+        marketLabel: 'Ambas marcam: Sim',
+        probabilityPct: poisson.bttsPct,
+        score: poisson.bttsPct - 3,
+        rationale: `Ambos os ataques superam 1,10 xG (${poisson.expectedGoalsHome.toFixed(2)} e ${poisson.expectedGoalsAway.toFixed(2)}).`,
+      });
+    } else if (bttsNoPct >= 66 && minTeamXg <= 0.78) {
+      options.push({
+        marketType: 'BTTS',
+        marketLabel: 'Ambas marcam: Não',
+        probabilityPct: bttsNoPct,
+        score: bttsNoPct,
+        rationale: `Um dos ataques projeta baixo volume (${minTeamXg.toFixed(2)} xG), elevando a chance de zero no placar.`,
       });
     }
 
     if (options.length === 0) {
-      if (homeDoubleChance >= awayDoubleChance && homeDoubleChance >= poisson.over15Pct) {
-        options.push({
+      const safeFallbacks: MarketOption[] = [
+        {
           marketType: 'DC',
           marketLabel: `Dupla chance: ${match.homeName} ou Empate`,
           probabilityPct: homeDoubleChance,
-          score: homeDoubleChance - 8,
-          rationale: `Confronto equilibrado entre ${homePosStr} e ${awayPosStr}, com proteção do mando para ${match.homeName}.`,
-        });
-      } else {
-        options.push({
+          score: homeDoubleChance,
+          rationale: `Proteção do mando para ${match.homeName} (${homePosStr}) com cobertura do empate.`,
+        },
+        {
+          marketType: 'DC',
+          marketLabel: `Dupla chance: ${match.awayName} ou Empate`,
+          probabilityPct: awayDoubleChance,
+          score: awayDoubleChance,
+          rationale: `Proteção para ${match.awayName} (${awayPosStr}) somar pontos fora de casa.`,
+        },
+        {
           marketType: 'O15',
           marketLabel: 'Mais de 1,5 gols',
           probabilityPct: poisson.over15Pct,
-          score: poisson.over15Pct - 8,
-          rationale: `Soma projetada de ${(
-            poisson.expectedGoalsHome + poisson.expectedGoalsAway
-          ).toFixed(2)} xG entre ${match.homeName} e ${match.awayName}.`,
-        });
-      }
+          score: poisson.over15Pct - 1,
+          rationale: `Soma projetada de ${totalXg.toFixed(2)} xG entre ${match.homeName} e ${match.awayName}.`,
+        },
+        {
+          marketType: 'U35',
+          marketLabel: 'Menos de 3,5 gols',
+          probabilityPct: under35Pct,
+          score: under35Pct - 1,
+          rationale: `Projeção moderada de ${totalXg.toFixed(2)} xG favorece placar de até 3 gols.`,
+        },
+      ];
+      safeFallbacks.sort((a, b) => b.probabilityPct - a.probabilityPct);
+      options.push(safeFallbacks[0]);
     }
 
     options.sort((a, b) => b.score - a.score);
     const bestOpt = options[0];
 
+    // Penalize low-probability coin-flip matches when ranking across the league slate
+    const candidateRankScore =
+      bestOpt.probabilityPct < 66
+        ? bestOpt.score - (66 - bestOpt.probabilityPct) * 1.6
+        : bestOpt.score;
+
     scoredCandidates.push({
       timestamp: match.timestamp,
-      score: bestOpt.score,
+      score: candidateRankScore,
       leagueSlug: match.leagueSlug,
       marketType: bestOpt.marketType,
       leg: {
@@ -2359,26 +2893,40 @@ async function fetchQuickCardsAndCorners(
 ): Promise<{
   avgCards: number | null;
   avgCorners: number | null;
+  avgXg: number | null;
+  avgXga: number | null;
+  goalsMinusXg: number | null;
+  avgShotsOnTarget: number | null;
+  avgShotsOnTargetConceded: number | null;
   sampleSize: number;
 }> {
-  const targetIds = completedEvents.slice(0, 3).map((e) => e.id).filter(Boolean);
-  if (targetIds.length === 0) {
-    return { avgCards: null, avgCorners: null, sampleSize: 0 };
+  const targetEvents = completedEvents.slice(0, 3).filter((e) => Boolean(e.id));
+  if (targetEvents.length === 0) {
+    return {
+      avgCards: null,
+      avgCorners: null,
+      avgXg: null,
+      avgXga: null,
+      goalsMinusXg: null,
+      avgShotsOnTarget: null,
+      avgShotsOnTargetConceded: null,
+      sampleSize: 0,
+    };
   }
 
   const summaries = await Promise.all(
-    targetIds.map((id) => {
-      const cacheKey = `${leagueSlug}:${id}`;
+    targetEvents.map((ev) => {
+      const cacheKey = `${leagueSlug}:${ev.id}`;
       let req = summaryCache.get(cacheKey);
       if (!req) {
         req = fetchJson<any>(
-          `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${id}`,
+          `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${ev.id}`,
           4500
         ).then((res) =>
           res?.boxscore?.teams
             ? res
             : fetchJson<any>(
-                `https://site.api.espn.com/apis/site/v2/sports/soccer/${leagueSlug}/summary?event=${id}`,
+                `https://site.api.espn.com/apis/site/v2/sports/soccer/${leagueSlug}/summary?event=${ev.id}`,
                 4500
               )
         );
@@ -2390,40 +2938,78 @@ async function fetchQuickCardsAndCorners(
 
   const cards: number[] = [];
   const corners: number[] = [];
+  const xgList: number[] = [];
+  const xgaList: number[] = [];
+  const actualScoredForXg: number[] = [];
+  const sotList: number[] = [];
+  const sotConcededList: number[] = [];
 
-  for (const sum of summaries) {
+  summaries.forEach((sum, idx) => {
+    const ev = targetEvents[idx];
     const teamsBox = sum?.boxscore?.teams;
-    if (!Array.isArray(teamsBox)) continue;
+    if (!Array.isArray(teamsBox)) return;
     const myBox = teamsBox.find((t: any) => String(t?.team?.id) === String(teamId));
-    if (!myBox || !Array.isArray(myBox.statistics)) continue;
+    const oppBox = teamsBox.find((t: any) => String(t?.team?.id) !== String(teamId));
 
-    const getVal = (statName: string): number | null => {
-      const s = myBox.statistics.find((x: any) => x?.name === statName);
+    const getValFromBox = (box: any, statName: string): number | null => {
+      if (!box || !Array.isArray(box.statistics)) return null;
+      const s = box.statistics.find((x: any) => x?.name === statName);
       if (!s) return null;
       const n = Number(s.displayValue ?? s.value);
       return Number.isFinite(n) ? n : null;
     };
 
-    const yc = getVal('yellowCards');
-    const rc = getVal('redCards');
-    if (yc !== null || rc !== null) {
-      cards.push((yc ?? 0) + (rc ?? 0));
+    if (myBox && Array.isArray(myBox.statistics)) {
+      const yc = getValFromBox(myBox, 'yellowCards');
+      const rc = getValFromBox(myBox, 'redCards');
+      if (yc !== null || rc !== null) {
+        cards.push((yc ?? 0) + (rc ?? 0));
+      }
+      const c = getValFromBox(myBox, 'wonCorners');
+      if (c !== null) corners.push(c);
+
+      const sh = getValFromBox(myBox, 'totalShots');
+      const sot = getValFromBox(myBox, 'shotsOnTarget');
+      const blk = getValFromBox(myBox, 'blockedShots');
+      if (sot !== null) sotList.push(sot);
+      const estXg = estimateShotQualityXg(sh, sot, blk, c);
+      if (estXg !== null) {
+        xgList.push(estXg);
+        actualScoredForXg.push(ev.teamScore);
+      }
     }
 
-    const c = getVal('wonCorners');
-    if (c !== null) {
-      corners.push(c);
+    if (oppBox && Array.isArray(oppBox.statistics)) {
+      const oc = getValFromBox(oppBox, 'wonCorners');
+      const osh = getValFromBox(oppBox, 'totalShots');
+      const osot = getValFromBox(oppBox, 'shotsOnTarget');
+      const oblk = getValFromBox(oppBox, 'blockedShots');
+      if (osot !== null) sotConcededList.push(osot);
+      const estXga = estimateShotQualityXg(osh, osot, oblk, oc);
+      if (estXga !== null) xgaList.push(estXga);
     }
-  }
+  });
 
-  const avg = (arr: number[]): number | null =>
+  const avg = (arr: number[], decimals = 1): number | null =>
     arr.length > 0
-      ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1))
+      ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(decimals))
+      : null;
+
+  const avgXg = avg(xgList, 2);
+  const actualAvg = avg(actualScoredForXg, 2);
+  const goalsMinusXg =
+    avgXg !== null && actualAvg !== null && actualScoredForXg.length >= 2
+      ? Number((actualAvg - avgXg).toFixed(2))
       : null;
 
   return {
     avgCards: avg(cards),
     avgCorners: avg(corners),
+    avgXg,
+    avgXga: avg(xgaList, 2),
+    goalsMinusXg,
+    avgShotsOnTarget: avg(sotList),
+    avgShotsOnTargetConceded: avg(sotConcededList),
     sampleSize: Math.max(cards.length, corners.length),
   };
 }
@@ -2676,9 +3262,15 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
     completedList: ParsedScheduleEvent[]
   ): TeamStandingsStats => {
     const entries = standingsEntriesByLeague.get(slug) || [];
+    const leagueAvgGoals = computeLeagueAvgGoalsFromEntries(entries);
     const entry = entries.find((e) => String(e?.team?.id) === String(teamId));
     const fallback = buildStandingsFromSchedule(completedList);
-    if (!entry || !Array.isArray(entry.stats)) return fallback;
+    if (!entry || !Array.isArray(entry.stats)) {
+      return {
+        ...fallback,
+        leagueAvgGoalsPerTeam: leagueAvgGoals,
+      };
+    }
 
     const played = getStatValue(entry.stats, 'gamesPlayed') ?? fallback.played;
     const wins = getStatValue(entry.stats, 'wins') ?? fallback.wins;
@@ -2709,6 +3301,11 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       winPercentage,
       homeRecord: fallback.homeRecord,
       awayRecord: fallback.awayRecord,
+      homeAttackAvg: fallback.homeAttackAvg,
+      homeConcededAvg: fallback.homeConcededAvg,
+      awayAttackAvg: fallback.awayAttackAvg,
+      awayConcededAvg: fallback.awayConcededAvg,
+      leagueAvgGoalsPerTeam: leagueAvgGoals,
     };
   };
 
@@ -2795,8 +3392,8 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
         logoUrl: match.awayLogoUrl,
       },
       module1LastFive: {
-        home: buildLastFiveStats(homeEvents, match.compLabel),
-        away: buildLastFiveStats(awayEvents, match.compLabel),
+        home: buildLastFiveStats(homeEvents, match.compLabel, 'Casa'),
+        away: buildLastFiveStats(awayEvents, match.compLabel, 'Fora'),
       },
       module2HeadToHead: {
         totalMatchesAnalyzed: h2hEvents.length,
@@ -2853,6 +3450,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       dataWarnings: [],
     };
 
+    saveMultipleMatchContextForAi(match.leagueSlug, match.eventId, analysisData);
     const poisson = calculatePoissonModel(analysisData);
     const dataRichness =
       Math.min(5, homeEvents.length) +
@@ -2990,33 +3588,23 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
     const awayOrDrawPct = Math.min(94, poisson.awayWinPct + poisson.drawPct);
     const homeOrAwayPct = Math.min(94, poisson.homeWinPct + poisson.awayWinPct);
 
+    const minTeamXg = Math.min(lambdaH, lambdaA);
+    const homeDominant =
+      poisson.homeWinPct >= 62 &&
+      poisson.homeWinPct - poisson.awayWinPct >= 24 &&
+      poisson.homeWinPct - poisson.drawPct >= 18;
+    const awayDominant =
+      poisson.awayWinPct >= 62 &&
+      poisson.awayWinPct - poisson.homeWinPct >= 24 &&
+      poisson.awayWinPct - poisson.drawPct >= 18;
+
     const resultOptions: EvaluatedMarket[] = [
-      {
-        category: 'result',
-        categoryLabel: 'Casa / Fora / Empate',
-        marketLabel: `Vitória ${match.homeName}`,
-        probabilityPct: poisson.homeWinPct,
-        score: scorePracticalMargin(poisson.homeWinPct, poisson.homeWinPct >= 56 ? 12 : -4),
-        statHighlight: `1X2: ${poisson.homeWinPct}% · ${poisson.drawPct}% · ${poisson.awayWinPct}%`,
-        rationale: `${match.homeName} (${homePosStr}) soma ${homeLast5.wins}V nos últimos 5 jogos com xG ${lambdaH.toFixed(2)} em casa contra ${match.awayName} (${awayPosStr}).`,
-        pred: (i, j) => i > j,
-      },
-      {
-        category: 'result',
-        categoryLabel: 'Casa / Fora / Empate',
-        marketLabel: `Vitória ${match.awayName}`,
-        probabilityPct: poisson.awayWinPct,
-        score: scorePracticalMargin(poisson.awayWinPct, poisson.awayWinPct >= 56 ? 12 : -4),
-        statHighlight: `1X2: ${poisson.homeWinPct}% · ${poisson.drawPct}% · ${poisson.awayWinPct}%`,
-        rationale: `${match.awayName} (${awayPosStr}) projeta xG ${lambdaA.toFixed(2)} e ${awayLast5.wins}V nas últimas 5 partidas diante de ${match.homeName}.`,
-        pred: (i, j) => j > i,
-      },
       {
         category: 'result',
         categoryLabel: 'Casa / Fora / Empate',
         marketLabel: `Dupla chance: ${match.homeName} ou Empate`,
         probabilityPct: homeOrDrawPct,
-        score: scorePracticalMargin(homeOrDrawPct, 2),
+        score: scorePracticalMargin(homeOrDrawPct, 6),
         statHighlight: `1X2: ${poisson.homeWinPct}% · ${poisson.drawPct}% · ${poisson.awayWinPct}%`,
         rationale: `${match.homeName} (${homePosStr}) mantém ${homeOrDrawPct}% de margem para pontuar como mandante (xG ${lambdaH.toFixed(2)}–${lambdaA.toFixed(2)}).`,
         pred: (i, j) => i >= j,
@@ -3026,7 +3614,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
         categoryLabel: 'Casa / Fora / Empate',
         marketLabel: `Dupla chance: ${match.awayName} ou Empate`,
         probabilityPct: awayOrDrawPct,
-        score: scorePracticalMargin(awayOrDrawPct, 2),
+        score: scorePracticalMargin(awayOrDrawPct, 6),
         statHighlight: `1X2: ${poisson.homeWinPct}% · ${poisson.drawPct}% · ${poisson.awayWinPct}%`,
         rationale: `${match.awayName} (${awayPosStr}) registra ${awayLast5.wins}V-${awayLast5.draws}E nas últimas 5 rodadas e ${awayOrDrawPct}% de chance de sair invicto.`,
         pred: (i, j) => j >= i,
@@ -3034,22 +3622,42 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       {
         category: 'result',
         categoryLabel: 'Casa / Fora / Empate',
+        marketLabel: `Vitória ${match.homeName}`,
+        probabilityPct: poisson.homeWinPct,
+        score: scorePracticalMargin(poisson.homeWinPct, homeDominant ? 1 : -12),
+        statHighlight: `1X2: ${poisson.homeWinPct}% · ${poisson.drawPct}% · ${poisson.awayWinPct}%`,
+        rationale: `${match.homeName} (${homePosStr}) soma ${homeLast5.wins}V nos últimos 5 jogos com xG ${lambdaH.toFixed(2)} em casa contra ${match.awayName} (${awayPosStr}).`,
+        pred: (i, j) => i > j,
+      },
+      {
+        category: 'result',
+        categoryLabel: 'Casa / Fora / Empate',
+        marketLabel: `Vitória ${match.awayName}`,
+        probabilityPct: poisson.awayWinPct,
+        score: scorePracticalMargin(poisson.awayWinPct, awayDominant ? 1 : -12),
+        statHighlight: `1X2: ${poisson.homeWinPct}% · ${poisson.drawPct}% · ${poisson.awayWinPct}%`,
+        rationale: `${match.awayName} (${awayPosStr}) projeta xG ${lambdaA.toFixed(2)} e ${awayLast5.wins}V nas últimas 5 partidas diante de ${match.homeName}.`,
+        pred: (i, j) => j > i,
+      },
+      {
+        category: 'result',
+        categoryLabel: 'Casa / Fora / Empate',
         marketLabel: 'Casa ou Fora (sem empate)',
         probabilityPct: homeOrAwayPct,
-        score: scorePracticalMargin(homeOrAwayPct, -1),
+        score: scorePracticalMargin(homeOrAwayPct, -3),
         statHighlight: `Empate em apenas ${poisson.drawPct}%`,
         rationale: `Confronto com baixa tendência ao empate (${poisson.drawPct}% no modelo de Poisson), favorecendo vencedor nos 90 minutos.`,
         pred: (i, j) => i !== j,
       },
     ];
 
-    if (poisson.drawPct >= 30 && Math.abs(poisson.homeWinPct - poisson.awayWinPct) <= 6) {
+    if (poisson.drawPct >= 31 && Math.abs(poisson.homeWinPct - poisson.awayWinPct) <= 5) {
       resultOptions.push({
         category: 'result',
         categoryLabel: 'Casa / Fora / Empate',
         marketLabel: 'Empate',
         probabilityPct: poisson.drawPct,
-        score: scorePracticalMargin(poisson.drawPct, -8),
+        score: scorePracticalMargin(poisson.drawPct, -12),
         statHighlight: `Equilíbrio: ${poisson.homeWinPct}% · ${poisson.drawPct}% · ${poisson.awayWinPct}%`,
         rationale: `Equilíbrio estreito entre ${match.homeName} e ${match.awayName} com projeção de xG parelho (${lambdaH.toFixed(2)}–${lambdaA.toFixed(2)}).`,
         pred: (i, j) => i === j,
@@ -3064,7 +3672,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
         categoryLabel: 'Gols +/-',
         marketLabel: 'Mais de 1,5 gols',
         probabilityPct: over15Pct,
-        score: scorePracticalMargin(over15Pct, 3),
+        score: scorePracticalMargin(over15Pct, totalXg >= 2.05 ? 6 : 1),
         statHighlight: `xG total ${totalXg.toFixed(2)} (${lambdaH.toFixed(1)}–${lambdaA.toFixed(1)})`,
         rationale: `Soma projetada de ${totalXg.toFixed(2)} xG com médias recentes de ${homeLast5.avgGoalsScored} e ${awayLast5.avgGoalsScored} gols marcados por partida.`,
         pred: (i, j) => i + j >= 2,
@@ -3072,19 +3680,9 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       {
         category: 'goals',
         categoryLabel: 'Gols +/-',
-        marketLabel: 'Mais de 2,5 gols',
-        probabilityPct: over25Pct,
-        score: scorePracticalMargin(over25Pct, over25Pct >= 62 ? 6 : 0),
-        statHighlight: `xG total ${totalXg.toFixed(2)}`,
-        rationale: `Tendência ofensiva elevada (${totalXg.toFixed(2)} gols esperados) apoiada pelo ritmo de gols das duas equipes nas últimas 5 rodadas.`,
-        pred: (i, j) => i + j >= 3,
-      },
-      {
-        category: 'goals',
-        categoryLabel: 'Gols +/-',
         marketLabel: 'Menos de 3,5 gols',
         probabilityPct: under35Pct,
-        score: scorePracticalMargin(under35Pct, totalXg <= 2.55 ? 4 : 0),
+        score: scorePracticalMargin(under35Pct, totalXg <= 2.6 ? 5 : -2),
         statHighlight: `xG total ${totalXg.toFixed(2)}`,
         rationale: `Ritmo moderado de gols (xG somado de ${totalXg.toFixed(2)}) com alta margem estatística para até 3 gols na partida.`,
         pred: (i, j) => i + j <= 3,
@@ -3092,9 +3690,19 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       {
         category: 'goals',
         categoryLabel: 'Gols +/-',
+        marketLabel: 'Mais de 2,5 gols',
+        probabilityPct: over25Pct,
+        score: scorePracticalMargin(over25Pct, over25Pct >= 65 && totalXg >= 2.85 ? 1 : -8),
+        statHighlight: `xG total ${totalXg.toFixed(2)}`,
+        rationale: `Tendência ofensiva elevada (${totalXg.toFixed(2)} gols esperados) apoiada pelo ritmo de gols das duas equipes nas últimas 5 rodadas.`,
+        pred: (i, j) => i + j >= 3,
+      },
+      {
+        category: 'goals',
+        categoryLabel: 'Gols +/-',
         marketLabel: 'Menos de 2,5 gols',
         probabilityPct: under25Pct,
-        score: scorePracticalMargin(under25Pct, under25Pct >= 62 ? 5 : 0),
+        score: scorePracticalMargin(under25Pct, under25Pct >= 64 && totalXg <= 2.05 ? 3 : -4),
         statHighlight: `xG total ${totalXg.toFixed(2)}`,
         rationale: `Defesas consistentes projetam placar travado (${totalXg.toFixed(2)} xG combinado e ${under25Pct}% de probabilidade sob 2,5 gols).`,
         pred: (i, j) => i + j <= 2,
@@ -3108,7 +3716,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
         categoryLabel: 'Ambas marcam',
         marketLabel: 'Ambas marcam: Sim',
         probabilityPct: bttsYesPct,
-        score: scorePracticalMargin(bttsYesPct, 2),
+        score: scorePracticalMargin(bttsYesPct, bttsYesPct >= 64 && minTeamXg >= 1.08 ? 1 : -7),
         statHighlight:
           empBttsH !== null && empBttsA !== null
             ? `BTTS temp.: ${empBttsH}% / ${empBttsA}%`
@@ -3121,7 +3729,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
         categoryLabel: 'Ambas marcam',
         marketLabel: 'Ambas marcam: Não',
         probabilityPct: bttsNoPct,
-        score: scorePracticalMargin(bttsNoPct, 2),
+        score: scorePracticalMargin(bttsNoPct, bttsNoPct >= 64 && minTeamXg <= 0.8 ? 3 : -4),
         statHighlight:
           empBttsH !== null && empBttsA !== null
             ? `Sem BTTS: ${100 - empBttsH}% / ${100 - empBttsA}%`
@@ -3159,7 +3767,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
         {
           label: 'Mais de 4,5 cartões',
           prob: Math.round(poissonAtLeast(expectedCardsTotal, 5) * 100),
-          bonus: 4,
+          bonus: 3,
         },
         {
           label: 'Menos de 4,5 cartões',
@@ -3179,7 +3787,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       ];
 
       for (const cc of cardCandidates) {
-        if (cc.prob < 58 || cc.prob > 90) continue;
+        if (cc.prob < 62 || cc.prob > 90) continue;
         cardsOptions.push({
           category: 'cards',
           categoryLabel: 'Total de cartões',
@@ -3199,7 +3807,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
         {
           label: 'Mais de 7,5 escanteios',
           prob: Math.round(poissonAtLeast(expectedCornersTotal, 8) * 100),
-          bonus: 2,
+          bonus: 3,
         },
         {
           label: 'Mais de 8,5 escanteios',
@@ -3209,7 +3817,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
         {
           label: 'Mais de 9,5 escanteios',
           prob: Math.round(poissonAtLeast(expectedCornersTotal, 10) * 100),
-          bonus: 4,
+          bonus: 3,
         },
         {
           label: 'Menos de 11,5 escanteios',
@@ -3224,7 +3832,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       ];
 
       for (const cn of cornerCandidates) {
-        if (cn.prob < 58 || cn.prob > 90) continue;
+        if (cn.prob < 62 || cn.prob > 90) continue;
         cornersOptions.push({
           category: 'corners',
           categoryLabel: 'Escanteios',
@@ -3426,21 +4034,21 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
 
     const tryCombo = (picks: EvaluatedMarket[]) => {
       if (picks.length < 3) return;
-      if (picks.some((p) => p.probabilityPct < 55)) return;
+      if (picks.some((p) => p.probabilityPct < 62)) return;
       const joint = evalJointProb(picks);
       const jointPct = joint * 100;
-      if (jointPct < 24) return;
+      if (jointPct < 36) return;
       const avgPct =
         picks.reduce((acc, p) => acc + p.probabilityPct, 0) / picks.length;
       const hasCards = picks.some((p) => p.category === 'cards');
       const hasBtts = picks.some((p) => p.category === 'btts');
-      // Reward high joint probability, 4-market depth when coherent, and card/btts coverage
+      // Reward genuine joint hit probability first, rather than forcing risky 4-leg combos
       const comboScore =
-        jointPct * 1.15 +
-        avgPct * 0.4 +
-        (picks.length === 4 && jointPct >= 34 ? 10 : 0) +
-        (hasCards ? 5 : 0) +
-        (hasBtts ? 3 : 0);
+        jointPct * 1.45 +
+        avgPct * 0.45 +
+        (picks.length === 4 && jointPct >= 44 ? 6 : 0) +
+        (hasCards ? 3 : 0) +
+        (hasBtts ? 2 : 0);
 
       if (comboScore > bestComboScore) {
         bestComboScore = comboScore;
@@ -3565,9 +4173,9 @@ export function evaluateMultipleMarketOutcome(
   const a = normalizeTeamText(awayTeam);
   const total = homeGoals + awayGoals;
 
-  // Skip non-goal specialized markets (corners, cards, shots, player props)
+  // Skip non-goal / live-only specialized markets (corners, cards, shots, next goal, player props)
   if (
-    /(escanteio|corner|cartao|cartoes|card|chute|finalizac|impedimento|falta|handicap|asiatic)/.test(
+    /(escanteio|corner|cartao|cartoes|card|chute|finalizac|impedimento|falta|handicap|asiatic|proximo gol)/.test(
       m
     )
   ) {
@@ -4657,20 +5265,14 @@ export async function fetchTodayBettingMatchesViaEspn(options?: {
   }
 
   const defaultYear = String(nowDate.getFullYear());
-  const matches: DailyBetOddsMatch[] = [];
+  const parsedEventsByMatch = new Map<
+    string,
+    { homeEvents: ParsedScheduleEvent[]; awayEvents: ParsedScheduleEvent[] }
+  >();
 
   for (const m of allCandidates.slice(0, 36)) {
     const homeRaw = scheduleMap.get(`${m.leagueSlug}:${m.homeId}`);
     const awayRaw = scheduleMap.get(`${m.leagueSlug}:${m.awayId}`);
-
-    let homeWinPct = 43;
-    let drawPct = 28;
-    let awayWinPct = 29;
-    let over25Pct = 51;
-    let bttsPct = 52;
-    let expectedGoalsHome = 1.42;
-    let expectedGoalsAway = 1.12;
-
     if (homeRaw || awayRaw) {
       const homeEvents = parseScheduleEvents(homeRaw, m.homeId, m.competition)
         .filter((e) => e.completed)
@@ -4678,12 +5280,98 @@ export async function fetchTodayBettingMatchesViaEspn(options?: {
       const awayEvents = parseScheduleEvents(awayRaw, m.awayId, m.competition)
         .filter((e) => e.completed)
         .sort((a, b) => b.timestamp - a.timestamp);
+      parsedEventsByMatch.set(m.eventId, { homeEvents, awayEvents });
+    }
+  }
+
+  // Enrich top matches with real ESPN boxscore cards, corners & xG/xGA averages in parallel
+  const summaryCache = new Map<string, Promise<any>>();
+  const boxscoreMap = new Map<
+    string,
+    {
+      expectedCardsTotal: number | null;
+      expectedCornersTotal: number | null;
+      homeComp: Partial<TeamComplementaryStats>;
+      awayComp: Partial<TeamComplementaryStats>;
+    }
+  >();
+
+  const boxscoreTargets = allCandidates
+    .slice(0, 18)
+    .filter((m) => {
+      const evs = parsedEventsByMatch.get(m.eventId);
+      return Boolean(evs && evs.homeEvents.length > 0 && evs.awayEvents.length > 0);
+    });
+
+  await Promise.all(
+    boxscoreTargets.map(async (m) => {
+      const evs = parsedEventsByMatch.get(m.eventId)!;
+      const [hBox, aBox] = await Promise.all([
+        fetchQuickCardsAndCorners(m.leagueSlug, m.homeId, evs.homeEvents, summaryCache),
+        fetchQuickCardsAndCorners(m.leagueSlug, m.awayId, evs.awayEvents, summaryCache),
+      ]);
+      const expectedCardsTotal =
+        hBox.avgCards !== null && aBox.avgCards !== null
+          ? Number((hBox.avgCards + aBox.avgCards).toFixed(1))
+          : null;
+      const expectedCornersTotal =
+        hBox.avgCorners !== null && aBox.avgCorners !== null
+          ? Number((hBox.avgCorners + aBox.avgCorners).toFixed(1))
+          : null;
+      boxscoreMap.set(m.eventId, {
+        expectedCardsTotal,
+        expectedCornersTotal,
+        homeComp: {
+          avgCorners: hBox.avgCorners,
+          avgCards: hBox.avgCards,
+          avgXg: hBox.avgXg,
+          avgXga: hBox.avgXga,
+          goalsMinusXg: hBox.goalsMinusXg,
+          avgShotsOnTarget: hBox.avgShotsOnTarget,
+          avgShotsOnTargetConceded: hBox.avgShotsOnTargetConceded,
+        },
+        awayComp: {
+          avgCorners: aBox.avgCorners,
+          avgCards: aBox.avgCards,
+          avgXg: aBox.avgXg,
+          avgXga: aBox.avgXga,
+          goalsMinusXg: aBox.goalsMinusXg,
+          avgShotsOnTarget: aBox.avgShotsOnTarget,
+          avgShotsOnTargetConceded: aBox.avgShotsOnTargetConceded,
+        },
+      });
+    })
+  );
+
+  const matches: DailyBetOddsMatch[] = [];
+
+  for (const m of allCandidates.slice(0, 36)) {
+    const evs = parsedEventsByMatch.get(m.eventId);
+
+    let homeWinPct = 43;
+    let drawPct = 28;
+    let awayWinPct = 29;
+    let over15Pct = 66;
+    let over25Pct = 51;
+    let under35Pct = 76;
+    let bttsPct = 52;
+    let expectedGoalsHome = 1.42;
+    let expectedGoalsAway = 1.12;
+
+    if (evs) {
+      const { homeEvents, awayEvents } = evs;
 
       const buildStandingLocal = (teamId: string, events: ParsedScheduleEvent[]): TeamStandingsStats => {
         const entries = standingsEntriesByLeague.get(m.leagueSlug) || [];
+        const leagueAvgGoals = computeLeagueAvgGoalsFromEntries(entries);
         const entry = entries.find((e) => String(e?.team?.id) === String(teamId));
         const fallback = buildStandingsFromSchedule(events);
-        if (!entry || !Array.isArray(entry.stats)) return fallback;
+        if (!entry || !Array.isArray(entry.stats)) {
+          return {
+            ...fallback,
+            leagueAvgGoalsPerTeam: leagueAvgGoals,
+          };
+        }
         const played = getStatValue(entry.stats, 'gamesPlayed') ?? fallback.played;
         const wins = getStatValue(entry.stats, 'wins') ?? fallback.wins;
         const draws = getStatValue(entry.stats, 'ties') ?? fallback.draws;
@@ -4712,9 +5400,15 @@ export async function fetchTodayBettingMatchesViaEspn(options?: {
           winPercentage,
           homeRecord: fallback.homeRecord,
           awayRecord: fallback.awayRecord,
+          homeAttackAvg: fallback.homeAttackAvg,
+          homeConcededAvg: fallback.homeConcededAvg,
+          awayAttackAvg: fallback.awayAttackAvg,
+          awayConcededAvg: fallback.awayConcededAvg,
+          leagueAvgGoalsPerTeam: leagueAvgGoals,
         };
       };
 
+      const preBox = boxscoreMap.get(m.eventId);
       const analysisData: MatchAnalysisData = {
         competition: m.competition,
         season: defaultYear,
@@ -4732,8 +5426,8 @@ export async function fetchTodayBettingMatchesViaEspn(options?: {
           secondaryColor: '#FFFFFF',
         },
         module1LastFive: {
-          home: buildLastFiveStats(homeEvents, m.competition),
-          away: buildLastFiveStats(awayEvents, m.competition),
+          home: buildLastFiveStats(homeEvents, m.competition, 'Casa'),
+          away: buildLastFiveStats(awayEvents, m.competition, 'Fora'),
         },
         module2HeadToHead: {
           totalMatchesAnalyzed: 0,
@@ -4749,24 +5443,32 @@ export async function fetchTodayBettingMatchesViaEspn(options?: {
         },
         module4Complementary: {
           home: {
-            avgCorners: null,
-            avgCards: null,
+            avgCorners: preBox?.homeComp.avgCorners ?? null,
+            avgCards: preBox?.homeComp.avgCards ?? null,
             avgShots: null,
-            avgShotsOnTarget: null,
+            avgShotsOnTarget: preBox?.homeComp.avgShotsOnTarget ?? null,
             avgPossessionPct: null,
             bttsPct: null,
             over15Pct: null,
             over25Pct: null,
+            avgXg: preBox?.homeComp.avgXg ?? null,
+            avgXga: preBox?.homeComp.avgXga ?? null,
+            goalsMinusXg: preBox?.homeComp.goalsMinusXg ?? null,
+            avgShotsOnTargetConceded: preBox?.homeComp.avgShotsOnTargetConceded ?? null,
           },
           away: {
-            avgCorners: null,
-            avgCards: null,
+            avgCorners: preBox?.awayComp.avgCorners ?? null,
+            avgCards: preBox?.awayComp.avgCards ?? null,
             avgShots: null,
-            avgShotsOnTarget: null,
+            avgShotsOnTarget: preBox?.awayComp.avgShotsOnTarget ?? null,
             avgPossessionPct: null,
             bttsPct: null,
             over15Pct: null,
             over25Pct: null,
+            avgXg: preBox?.awayComp.avgXg ?? null,
+            avgXga: preBox?.awayComp.avgXga ?? null,
+            goalsMinusXg: preBox?.awayComp.goalsMinusXg ?? null,
+            avgShotsOnTargetConceded: preBox?.awayComp.avgShotsOnTargetConceded ?? null,
           },
         },
         module5Context: {
@@ -4787,63 +5489,380 @@ export async function fetchTodayBettingMatchesViaEspn(options?: {
           contextualImpactHome: 0,
           contextualImpactAway: 0,
         },
+        bookmakerOdds: m.espnOdds
+          ? {
+              provider: 'ESPN / Casa',
+              homeOdd: m.espnOdds.home ?? null,
+              drawOdd: m.espnOdds.draw ?? null,
+              awayOdd: m.espnOdds.away ?? null,
+            }
+          : null,
         dataWarnings: [],
       };
 
       const poisson = calculatePoissonModel(analysisData);
+      const snap = computePoissonMarketsFromLambdas(
+        poisson.expectedGoalsHome,
+        poisson.expectedGoalsAway
+      );
       homeWinPct = poisson.homeWinPct;
       drawPct = poisson.drawPct;
       awayWinPct = poisson.awayWinPct;
+      over15Pct = poisson.over15Pct;
       over25Pct = poisson.over25Pct;
+      under35Pct = snap.under35Pct;
       bttsPct = poisson.bttsPct;
       expectedGoalsHome = poisson.expectedGoalsHome;
       expectedGoalsAway = poisson.expectedGoalsAway;
+    } else {
+      const snap = computePoissonMarketsFromLambdas(expectedGoalsHome, expectedGoalsAway);
+      homeWinPct = snap.homeWinPct;
+      drawPct = snap.drawPct;
+      awayWinPct = snap.awayWinPct;
+      over15Pct = snap.over15Pct;
+      over25Pct = snap.over25Pct;
+      under35Pct = snap.under35Pct;
+      bttsPct = snap.bttsPct;
     }
 
-    const hasEspnMoneyline = Boolean(
-      m.espnOdds?.home && m.espnOdds?.away && m.espnOdds?.draw
-    );
+    const under15PctBase = Math.max(3, Math.min(97, 100 - over15Pct));
+    const under25PctBase = Math.max(4, Math.min(96, 100 - over25Pct));
+    const over35PctBase = Math.max(3, Math.min(92, 100 - under35Pct));
+    const bttsNoPctBase = Math.max(5, Math.min(95, 100 - bttsPct));
 
-    const odds = {
+    const homeDcPctBase = Math.min(96, homeWinPct + drawPct);
+    const awayDcPctBase = Math.min(96, awayWinPct + drawPct);
+    const dc12PctBase = Math.min(96, homeWinPct + awayWinPct);
+
+    const hasEspnMoneyline =
+      m.state !== 'in' &&
+      Boolean(m.espnOdds?.home && m.espnOdds?.away && m.espnOdds?.draw);
+
+    let liveMinute: number | undefined;
+    let liveMarketsLocked: boolean | undefined;
+    let nextGoal: LiveNextGoalMarket | undefined;
+    let liveSettledMarkets:
+      | Partial<Record<BettingMarketKey, 'won' | 'lost' | 'locked'>>
+      | undefined;
+
+    let probabilities: DailyBetOddsMatch['probabilities'] = {
+      homeWinPct,
+      drawPct,
+      awayWinPct,
+      dcHomePct: homeDcPctBase,
+      dcAwayPct: awayDcPctBase,
+      dc12Pct: dc12PctBase,
+      over15Pct,
+      under15Pct: under15PctBase,
+      over25Pct,
+      under25Pct: under25PctBase,
+      over35Pct: over35PctBase,
+      under35Pct,
+      bttsPct,
+      bttsNoPct: bttsNoPctBase,
+    };
+
+    let odds: DailyBetOddsMatch['odds'] = {
       home:
         m.espnOdds?.home ?? calibrateOddFromProb(homeWinPct, oddsMarginPct),
       draw:
         m.espnOdds?.draw ?? calibrateOddFromProb(drawPct, oddsMarginPct),
       away:
         m.espnOdds?.away ?? calibrateOddFromProb(awayWinPct, oddsMarginPct),
+      dc_1x: calibrateOddFromProb(homeDcPctBase, oddsMarginPct),
+      dc_x2: calibrateOddFromProb(awayDcPctBase, oddsMarginPct),
+      dc_12: calibrateOddFromProb(dc12PctBase, oddsMarginPct),
+      over15: calibrateOddFromProb(over15Pct, oddsMarginPct),
+      under15: calibrateOddFromProb(under15PctBase, oddsMarginPct),
       over25: calibrateOddFromProb(over25Pct, oddsMarginPct),
+      under25: calibrateOddFromProb(under25PctBase, oddsMarginPct),
+      over35: calibrateOddFromProb(over35PctBase, oddsMarginPct),
+      under35: calibrateOddFromProb(under35Pct, oddsMarginPct),
       btts: calibrateOddFromProb(bttsPct, oddsMarginPct),
+      btts_no: calibrateOddFromProb(bttsNoPctBase, oddsMarginPct),
     };
 
-    const marketCandidates = [
-      {
-        label: `Vitória ${m.homeName}`,
-        probPct: homeWinPct,
-        odd: odds.home,
-      },
-      {
-        label: 'Empate',
-        probPct: drawPct,
-        odd: odds.draw,
-      },
-      {
-        label: `Vitória ${m.awayName}`,
-        probPct: awayWinPct,
-        odd: odds.away,
-      },
-      {
-        label: 'Mais de 2,5 gols',
-        probPct: over25Pct,
-        odd: odds.over25,
-      },
-      {
-        label: 'Ambas marcam: Sim',
-        probPct: bttsPct,
-        odd: odds.btts,
-      },
-    ].sort((a, b) => b.probPct - a.probPct);
+    if (m.state === 'in') {
+      const liveCalc = computeLiveInPlayMarkets({
+        expectedGoalsHome,
+        expectedGoalsAway,
+        homeScore: m.homeScore ?? 0,
+        awayScore: m.awayScore ?? 0,
+        clock: m.clock,
+        statusDetail: m.statusDetail,
+        oddsMarginPct,
+      });
+      liveMinute = liveCalc.elapsedMinute;
+      liveMarketsLocked = liveCalc.liveMarketsLocked;
+      nextGoal = liveCalc.nextGoal;
+      liveSettledMarkets = liveCalc.liveSettledMarkets;
+      probabilities = liveCalc.probabilities;
+      odds = liveCalc.odds;
+    }
 
-    const topPick = marketCandidates[0];
+    const boxInfo = boxscoreMap.get(m.eventId);
+    const expectedCardsTotal = boxInfo?.expectedCardsTotal ?? null;
+    const expectedCornersTotal = boxInfo?.expectedCornersTotal ?? null;
+
+    const cardsLines: OverUnderLineOdds[] | undefined =
+      expectedCardsTotal !== null && expectedCardsTotal > 0.5
+        ? (
+            [
+              {
+                line: '3,5',
+                minK: 4,
+                overKey: 'cards_over35',
+                underKey: 'cards_under35',
+              },
+              {
+                line: '4,5',
+                minK: 5,
+                overKey: 'cards_over45',
+                underKey: 'cards_under45',
+              },
+              {
+                line: '5,5',
+                minK: 6,
+                overKey: 'cards_over55',
+                underKey: 'cards_under55',
+              },
+            ] as const
+          ).map((cfg) => {
+            const overProbPct = Math.min(
+              94,
+              Math.max(6, Math.round(poissonAtLeast(expectedCardsTotal, cfg.minK) * 100))
+            );
+            const underProbPct = Math.min(94, Math.max(6, 100 - overProbPct));
+            return {
+              line: cfg.line,
+              overKey: cfg.overKey,
+              underKey: cfg.underKey,
+              overLabel: `Mais de ${cfg.line} cartões`,
+              underLabel: `Menos de ${cfg.line} cartões`,
+              overProbPct,
+              underProbPct,
+              overOdd: calibrateOddFromProb(overProbPct, oddsMarginPct),
+              underOdd: calibrateOddFromProb(underProbPct, oddsMarginPct),
+            };
+          })
+        : undefined;
+
+    const cornersLines: OverUnderLineOdds[] | undefined =
+      expectedCornersTotal !== null && expectedCornersTotal > 3
+        ? (
+            [
+              {
+                line: '8,5',
+                minK: 9,
+                overKey: 'corners_over85',
+                underKey: 'corners_under85',
+              },
+              {
+                line: '9,5',
+                minK: 10,
+                overKey: 'corners_over95',
+                underKey: 'corners_under95',
+              },
+              {
+                line: '10,5',
+                minK: 11,
+                overKey: 'corners_over105',
+                underKey: 'corners_under105',
+              },
+            ] as const
+          ).map((cfg) => {
+            const overProbPct = Math.min(
+              94,
+              Math.max(6, Math.round(poissonAtLeast(expectedCornersTotal, cfg.minK) * 100))
+            );
+            const underProbPct = Math.min(94, Math.max(6, 100 - overProbPct));
+            return {
+              line: cfg.line,
+              overKey: cfg.overKey,
+              underKey: cfg.underKey,
+              overLabel: `Mais de ${cfg.line} escanteios`,
+              underLabel: `Menos de ${cfg.line} escanteios`,
+              overProbPct,
+              underProbPct,
+              overOdd: calibrateOddFromProb(overProbPct, oddsMarginPct),
+              underOdd: calibrateOddFromProb(underProbPct, oddsMarginPct),
+            };
+          })
+        : undefined;
+
+    const computeEv = (probPct: number, bookOdd: number | null | undefined): number | null => {
+      if (!bookOdd || bookOdd <= 1.01) return null;
+      return Number((((probPct / 100) * bookOdd - 1) * 100).toFixed(1));
+    };
+
+    const valueCandidates = hasEspnMoneyline
+      ? [
+          {
+            market: `Vitória ${m.homeName}`,
+            probPct: probabilities.homeWinPct,
+            bookOdd: m.espnOdds?.home ?? null,
+            edgePct: computeEv(probabilities.homeWinPct, m.espnOdds?.home),
+          },
+          {
+            market: 'Empate',
+            probPct: probabilities.drawPct,
+            bookOdd: m.espnOdds?.draw ?? null,
+            edgePct: computeEv(probabilities.drawPct, m.espnOdds?.draw),
+          },
+          {
+            market: `Vitória ${m.awayName}`,
+            probPct: probabilities.awayWinPct,
+            bookOdd: m.espnOdds?.away ?? null,
+            edgePct: computeEv(probabilities.awayWinPct, m.espnOdds?.away),
+          },
+        ]
+          .filter(
+            (c): c is { market: string; probPct: number; bookOdd: number; edgePct: number } =>
+              c.edgePct !== null && c.bookOdd !== null
+          )
+          .sort((a, b) => b.edgePct - a.edgePct)
+      : [];
+
+    const bestValue = valueCandidates[0];
+    const valueEdgePct =
+      bestValue && bestValue.edgePct >= 2 ? bestValue.edgePct : undefined;
+    const bookmakerOddForBestValue =
+      bestValue && bestValue.edgePct >= 2 ? bestValue.bookOdd : undefined;
+    const fairOddForBestValue =
+      bestValue && bestValue.edgePct >= 2
+        ? Number((100 / Math.max(5, bestValue.probPct)).toFixed(2))
+        : undefined;
+    const bestValueMarket =
+      bestValue && bestValue.edgePct >= 2 ? bestValue.market : undefined;
+
+    const homeEvBoost =
+      hasEspnMoneyline && (computeEv(probabilities.homeWinPct, m.espnOdds?.home) ?? 0) >= 4
+        ? 6
+        : 0;
+    const awayEvBoost =
+      hasEspnMoneyline && (computeEv(probabilities.awayWinPct, m.espnOdds?.away) ?? 0) >= 4
+        ? 6
+        : 0;
+
+    const isMarketOpen = (key: BettingMarketKey) => !liveSettledMarkets?.[key];
+
+    const rawMarketCandidates: Array<{
+      key: BettingMarketKey;
+      label: string;
+      probPct: number;
+      odd: number;
+      score: number;
+    }> = [
+      ...(probabilities.homeWinPct >= 60 && probabilities.homeWinPct - probabilities.awayWinPct >= 20
+        ? [
+            {
+              key: 'home' as BettingMarketKey,
+              label: `Vitória ${m.homeName}`,
+              probPct: probabilities.homeWinPct,
+              odd: odds.home,
+              score: probabilities.homeWinPct + 2 + homeEvBoost,
+            },
+          ]
+        : []),
+      ...(probabilities.awayWinPct >= 60 && probabilities.awayWinPct - probabilities.homeWinPct >= 20
+        ? [
+            {
+              key: 'away' as BettingMarketKey,
+              label: `Vitória ${m.awayName}`,
+              probPct: probabilities.awayWinPct,
+              odd: odds.away,
+              score: probabilities.awayWinPct + 2 + awayEvBoost,
+            },
+          ]
+        : []),
+      {
+        key: 'dc_1x',
+        label: `Dupla chance: ${m.homeName} ou Empate`,
+        probPct: probabilities.dcHomePct,
+        odd: odds.dc_1x,
+        score: probabilities.dcHomePct + 4,
+      },
+      {
+        key: 'dc_x2',
+        label: `Dupla chance: ${m.awayName} ou Empate`,
+        probPct: probabilities.dcAwayPct,
+        odd: odds.dc_x2,
+        score: probabilities.dcAwayPct + 4,
+      },
+      {
+        key: 'over15',
+        label: 'Mais de 1,5 gols',
+        probPct: probabilities.over15Pct,
+        odd: odds.over15,
+        score: probabilities.over15Pct + 2,
+      },
+      ...(probabilities.over25Pct >= 64
+        ? [
+            {
+              key: 'over25' as BettingMarketKey,
+              label: 'Mais de 2,5 gols',
+              probPct: probabilities.over25Pct,
+              odd: odds.over25,
+              score: probabilities.over25Pct - 2,
+            },
+          ]
+        : []),
+      ...(probabilities.bttsPct >= 64
+        ? [
+            {
+              key: 'btts' as BettingMarketKey,
+              label: 'Ambas marcam: Sim',
+              probPct: probabilities.bttsPct,
+              odd: odds.btts,
+              score: probabilities.bttsPct - 2,
+            },
+          ]
+        : []),
+      ...(nextGoal && !liveMarketsLocked
+        ? [
+            ...(nextGoal.homeProbPct >= 48
+              ? [
+                  {
+                    key: 'next_goal_home' as BettingMarketKey,
+                    label: `Próximo gol: ${m.homeName}`,
+                    probPct: nextGoal.homeProbPct,
+                    odd: nextGoal.homeOdd,
+                    score: nextGoal.homeProbPct + 1,
+                  },
+                ]
+              : []),
+            ...(nextGoal.awayProbPct >= 48
+              ? [
+                  {
+                    key: 'next_goal_away' as BettingMarketKey,
+                    label: `Próximo gol: ${m.awayName}`,
+                    probPct: nextGoal.awayProbPct,
+                    odd: nextGoal.awayOdd,
+                    score: nextGoal.awayProbPct + 1,
+                  },
+                ]
+              : []),
+            ...(nextGoal.noGoalProbPct >= 58
+              ? [
+                  {
+                    key: 'next_goal_none' as BettingMarketKey,
+                    label: 'Próximo gol: Sem mais gols',
+                    probPct: nextGoal.noGoalProbPct,
+                    odd: nextGoal.noGoalOdd,
+                    score: nextGoal.noGoalProbPct,
+                  },
+                ]
+              : []),
+          ]
+        : []),
+    ];
+
+    const openCandidates = rawMarketCandidates.filter((c) => isMarketOpen(c.key));
+    const sortedCandidates = (
+      openCandidates.length > 0 ? openCandidates : rawMarketCandidates
+    ).sort((a, b) => b.score - a.score);
+
+    const topPick = sortedCandidates[0];
 
     matches.push({
       eventId: m.eventId,
@@ -4855,6 +5874,8 @@ export async function fetchTodayBettingMatchesViaEspn(options?: {
       state: m.state,
       clock: m.clock,
       statusDetail: m.statusDetail,
+      liveMinute,
+      liveMarketsLocked,
       homeTeam: m.homeName,
       awayTeam: m.awayName,
       homeShortCode: m.homeAbbr,
@@ -4867,18 +5888,22 @@ export async function fetchTodayBettingMatchesViaEspn(options?: {
       awayScore: m.awayScore,
       expectedGoalsHome,
       expectedGoalsAway,
-      probabilities: {
-        homeWinPct,
-        drawPct,
-        awayWinPct,
-        over25Pct,
-        bttsPct,
-      },
+      expectedCardsTotal,
+      expectedCornersTotal,
+      probabilities,
       odds,
+      nextGoal,
+      liveSettledMarkets,
+      cardsLines,
+      cornersLines,
       oddsSource: hasEspnMoneyline ? 'espn_model' : 'poisson_calibrated',
       recommendedMarket: topPick.label,
       recommendedOdd: topPick.odd,
       recommendedProbPct: topPick.probPct,
+      valueEdgePct,
+      bookmakerOddForBestValue,
+      fairOddForBestValue,
+      bestValueMarket,
     });
   }
 

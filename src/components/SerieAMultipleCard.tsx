@@ -8,7 +8,9 @@ import {
   Check,
   Clock,
   Copy,
+  Cpu,
   Download,
+  ExternalLink,
   Flame,
   History,
   Image as ImageIcon,
@@ -16,6 +18,7 @@ import {
   RefreshCw,
   RotateCcw,
   Share2,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { MULTIPLE_COMPETITIONS } from '../lib/competitions.ts';
@@ -28,9 +31,14 @@ import {
   generateMultipleTipPng,
 } from '../lib/shareMultipleImage.ts';
 import type {
+  CompetitionFeedbackPreference,
+  CompetitionVariableWeights,
   MultipleDayFilter,
   SerieAMultipleLeg,
   SerieAMultipleTip,
+  TipAccuracyFeedbackRating,
+  TipCalibrationHistoricalStats,
+  TipRiskLevel,
 } from '../types/football';
 
 export interface SaveMultiplePayload {
@@ -49,19 +57,82 @@ interface SerieAMultipleCardProps {
   isLoading: boolean;
   error: string | null;
   isSavedInHistory: boolean;
+  aiTipsEnabled: boolean;
+  isCalibratingAi: boolean;
+  aiError: string | null;
   multipleHistorySummary: {
     total: number;
     won: number;
     lost: number;
     pending: number;
   };
+  competitionFeedback: CompetitionFeedbackPreference;
+  competitionHistoricalStats: TipCalibrationHistoricalStats;
+  onApplyCompetitionFeedback: (next: CompetitionFeedbackPreference) => void;
+  onResetCompetitionFeedback: (leagueSlug: string) => void;
   onChangeLeague: (leagueSlug: string) => void;
   onChangeCount: (count: 3 | 4 | 5 | 10) => void;
   onChangeDayFilter: (next: MultipleDayFilter) => void;
+  onToggleAiTips: () => void;
+  onRecalibrateAi: () => void;
   onRefresh: () => void;
   onSelectLeg: (leg: SerieAMultipleLeg) => void;
   onSaveToHistory: (payload: SaveMultiplePayload) => void;
   onOpenMultipleHistory: () => void;
+}
+
+const FEEDBACK_RATING_OPTIONS: Array<{
+  id: TipAccuracyFeedbackRating;
+  label: string;
+  hint: string;
+}> = [
+  {
+    id: 'accurate',
+    label: 'Precisas',
+    hint: 'Manter calibração atual',
+  },
+  {
+    id: 'overestimated',
+    label: 'Otimistas demais',
+    hint: 'Reduzir confiança / proteger vitórias',
+  },
+  {
+    id: 'underestimated',
+    label: 'Conservadoras demais',
+    hint: 'Permitir mercados mais agressivos',
+  },
+  {
+    id: 'high_goals_miss',
+    label: 'Erros em gols',
+    hint: 'Ajustar linha de Over/BTTS',
+  },
+  {
+    id: 'upsets_heavy',
+    label: 'Muitas zebras',
+    hint: 'Reduzir peso do fator casa',
+  },
+];
+
+function getRiskLabelAndStyle(risk?: TipRiskLevel): {
+  label: string;
+  textClass: string;
+} {
+  if (risk === 'alto') {
+    return {
+      label: 'Atenção',
+      textClass: 'text-rose-700 dark:text-rose-400',
+    };
+  }
+  if (risk === 'moderado') {
+    return {
+      label: 'Risco moderado',
+      textClass: 'text-amber-700 dark:text-amber-400',
+    };
+  }
+  return {
+    label: 'Risco baixo',
+    textClass: 'text-emerald-700 dark:text-emerald-400',
+  };
 }
 
 function parseLocaleDecimal(raw: string): number {
@@ -83,10 +154,19 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   isLoading,
   error,
   isSavedInHistory,
+  aiTipsEnabled,
+  isCalibratingAi,
+  aiError,
   multipleHistorySummary,
+  competitionFeedback,
+  competitionHistoricalStats,
+  onApplyCompetitionFeedback,
+  onResetCompetitionFeedback,
   onChangeLeague,
   onChangeCount,
   onChangeDayFilter,
+  onToggleAiTips,
+  onRecalibrateAi,
   onRefresh,
   onSelectLeg,
   onSaveToHistory,
@@ -123,6 +203,25 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   } | null>(null);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState(false);
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [draftRating, setDraftRating] = useState<TipAccuracyFeedbackRating | null>(
+    competitionFeedback.rating
+  );
+  const [draftNote, setDraftNote] = useState<string>(competitionFeedback.note ?? '');
+  const [draftWeights, setDraftWeights] = useState<CompetitionVariableWeights>(
+    competitionFeedback.weights
+  );
+
+  useEffect(() => {
+    setDraftRating(competitionFeedback.rating);
+    setDraftNote(competitionFeedback.note ?? '');
+    setDraftWeights(competitionFeedback.weights);
+  }, [
+    selectedLeague,
+    competitionFeedback.rating,
+    competitionFeedback.note,
+    competitionFeedback.weights,
+  ]);
 
   // Reset leg odds & preview whenever a fresh tip arrives
   useEffect(() => {
@@ -525,9 +624,25 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
 
             <button
               type="button"
+              onClick={onToggleAiTips}
+              disabled={isLoading || isCalibratingAi}
+              aria-pressed={aiTipsEnabled}
+              title="Ativar ou pausar calibração com IA sobre a situação atual dos campeonatos"
+              className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-70 ${
+                aiTipsEnabled
+                  ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5 shrink-0" />
+              <span>IA: {aiTipsEnabled ? 'Ativa' : 'Pausada'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onRefresh}
               disabled={isLoading}
-              className="col-span-2 sm:col-span-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
+              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isLoading ? 'animate-spin' : ''}`} />
               <span>Atualizar</span>
@@ -607,6 +722,377 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
         </div>
       ) : tip && tip.legs.length > 0 ? (
         <>
+          {/* AI Championship Context Calibration Strip */}
+          {(isCalibratingAi || aiError || tip.aiEnhanced || isFeedbackOpen) && (
+            <div
+              className={`mb-3.5 rounded-xl border px-3.5 py-3 text-xs ${
+                aiError
+                  ? 'border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+                  : 'border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/50 dark:bg-emerald-950/30 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {isCalibratingAi ? (
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 className="w-4 h-4 animate-spin text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <span className="font-medium">
+                      IA consultando tabela atual, histórico de precisão e pesos de {activeCompOption.label} para calibrar as dicas...
+                    </span>
+                  </div>
+                </div>
+              ) : aiError ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 break-words">{aiError}</span>
+                  <button
+                    type="button"
+                    onClick={onRecalibrateAi}
+                    className="min-h-[38px] px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 font-semibold text-amber-900 dark:text-amber-100 hover:bg-amber-100/60 dark:hover:bg-amber-950/60 whitespace-nowrap shrink-0"
+                  >
+                    Tentar calibrar com IA
+                  </button>
+                </div>
+              ) : tip.aiEnhanced ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-emerald-800 dark:text-emerald-300">
+                      <Cpu className="w-3.5 h-3.5 shrink-0" />
+                      <span>Calibração IA · Situação atual e pesos por competição</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsFeedbackOpen((prev) => !prev)}
+                        aria-expanded={isFeedbackOpen}
+                        className="min-h-[36px] px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white/80 dark:bg-slate-900/80 hover:bg-white dark:hover:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                        <span>{isFeedbackOpen ? 'Ocultar feedback e pesos' : 'Feedback e pesos'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onRecalibrateAi}
+                        disabled={isCalibratingAi}
+                        className="min-h-[36px] px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white/80 dark:bg-slate-900/80 hover:bg-white dark:hover:bg-slate-900 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <RefreshCw className="w-3 h-3 shrink-0" />
+                        <span>Recalibrar IA</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {tip.aiSummary && (
+                    <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                      {tip.aiSummary}
+                    </p>
+                  )}
+
+                  {tip.appliedCompetitionWeights && (
+                    <div className="pt-1 border-t border-emerald-200/70 dark:border-emerald-900/60 space-y-1">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono tabular-nums">
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400 font-sans block">
+                            Forma recente
+                          </span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {Math.round(tip.appliedCompetitionWeights.recentFormWeight * 100)}%
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400 font-sans block">
+                            Fator casa
+                          </span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {tip.appliedCompetitionWeights.homeAdvantageMultiplier.toFixed(2)}x
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400 font-sans block">
+                            Motivação/Tabela
+                          </span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {tip.appliedCompetitionWeights.standingsMotivationWeight.toFixed(2)}x
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400 font-sans block">
+                            Desfalques/Elenco
+                          </span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {tip.appliedCompetitionWeights.injuriesRotationWeight.toFixed(2)}x
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400 font-sans block">
+                            Piso proteção
+                          </span>
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            {tip.appliedCompetitionWeights.marketCautionFloorPct}%
+                          </span>
+                        </div>
+                      </div>
+                      {tip.aiWeightAdjustmentReason && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                          {tip.aiWeightAdjustmentReason}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {tip.aiSources && tip.aiSources.length > 0 && (
+                    <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="font-medium">Fontes consultadas:</span>
+                      {tip.aiSources.slice(0, 4).map((src, sIdx) => (
+                        <a
+                          key={`${src.uri}-${sIdx}`}
+                          href={src.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline truncate max-w-[190px]"
+                        >
+                          <span className="truncate">{src.title}</span>
+                          <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              {/* Expandable Competition Feedback & Variable Weight Tuning Panel */}
+              {isFeedbackOpen && !isCalibratingAi && (
+                <div className="mt-3 pt-3 border-t border-emerald-200/80 dark:border-emerald-900/70 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        Feedback de precisão e pesos · {activeCompOption.label}
+                      </h3>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
+                        {competitionHistoricalStats.competitionWonLegs +
+                          competitionHistoricalStats.competitionLostLegs >
+                        0
+                          ? `Histórico nesta competição: ${competitionHistoricalStats.competitionWonLegs} certas · ${competitionHistoricalStats.competitionLostLegs} erradas (${competitionHistoricalStats.competitionHitRatePct}% acerto).`
+                          : competitionHistoricalStats.wonLegs +
+                                competitionHistoricalStats.lostLegs >
+                              0
+                            ? `Histórico geral: ${competitionHistoricalStats.wonLegs} certas · ${competitionHistoricalStats.lostLegs} erradas (${competitionHistoricalStats.hitRatePct}% acerto).`
+                            : 'Informe como as dicas anteriores se comportaram para a IA recalibrar as variáveis desta competição.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onResetCompetitionFeedback(selectedLeague)}
+                      className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3 shrink-0" />
+                      <span>Restaurar padrão</span>
+                    </button>
+                  </div>
+
+                  {/* Accuracy Rating Selector */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      Como foram as últimas previsões nesta competição?
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                      {FEEDBACK_RATING_OPTIONS.map((opt) => {
+                        const selected = draftRating === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              setDraftRating((prev) => (prev === opt.id ? null : opt.id))
+                            }
+                            aria-pressed={selected}
+                            className={`min-h-[44px] px-2.5 py-2 rounded-lg border text-left transition-colors ${
+                              selected
+                                ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-700 dark:bg-emerald-600 text-white'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <div className="text-[11px] font-bold leading-tight">
+                              {opt.label}
+                            </div>
+                            <div
+                              className={`text-[10px] leading-snug mt-0.5 ${
+                                selected
+                                  ? 'text-emerald-100'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {opt.hint}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Competition Variable Weights Sliders */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                    <label className="space-y-1 block">
+                      <span className="flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                        <span>Forma recente</span>
+                        <span className="font-mono font-bold">
+                          {Math.round(draftWeights.recentFormWeight * 100)}%
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={0.55}
+                        step={0.05}
+                        value={draftWeights.recentFormWeight}
+                        onChange={(e) =>
+                          setDraftWeights((prev) => ({
+                            ...prev,
+                            recentFormWeight: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-emerald-700 dark:accent-emerald-500"
+                      />
+                    </label>
+
+                    <label className="space-y-1 block">
+                      <span className="flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                        <span>Fator casa</span>
+                        <span className="font-mono font-bold">
+                          {draftWeights.homeAdvantageMultiplier.toFixed(2)}x
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={1.0}
+                        max={1.25}
+                        step={0.01}
+                        value={draftWeights.homeAdvantageMultiplier}
+                        onChange={(e) =>
+                          setDraftWeights((prev) => ({
+                            ...prev,
+                            homeAdvantageMultiplier: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-emerald-700 dark:accent-emerald-500"
+                      />
+                    </label>
+
+                    <label className="space-y-1 block">
+                      <span className="flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                        <span>Motivação/Tabela</span>
+                        <span className="font-mono font-bold">
+                          {draftWeights.standingsMotivationWeight.toFixed(2)}x
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={1.5}
+                        step={0.1}
+                        value={draftWeights.standingsMotivationWeight}
+                        onChange={(e) =>
+                          setDraftWeights((prev) => ({
+                            ...prev,
+                            standingsMotivationWeight: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-emerald-700 dark:accent-emerald-500"
+                      />
+                    </label>
+
+                    <label className="space-y-1 block">
+                      <span className="flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                        <span>Desfalques/Elenco</span>
+                        <span className="font-mono font-bold">
+                          {draftWeights.injuriesRotationWeight.toFixed(2)}x
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={1.5}
+                        step={0.1}
+                        value={draftWeights.injuriesRotationWeight}
+                        onChange={(e) =>
+                          setDraftWeights((prev) => ({
+                            ...prev,
+                            injuriesRotationWeight: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-emerald-700 dark:accent-emerald-500"
+                      />
+                    </label>
+
+                    <label className="space-y-1 block">
+                      <span className="flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                        <span>Piso proteção</span>
+                        <span className="font-mono font-bold">
+                          {draftWeights.marketCautionFloorPct}%
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={50}
+                        max={72}
+                        step={2}
+                        value={draftWeights.marketCautionFloorPct}
+                        onChange={(e) =>
+                          setDraftWeights((prev) => ({
+                            ...prev,
+                            marketCautionFloorPct: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-emerald-700 dark:accent-emerald-500"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Optional Note + Apply Action */}
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <input
+                      type="text"
+                      value={draftNote}
+                      maxLength={140}
+                      onChange={(e) => setDraftNote(e.target.value)}
+                      placeholder="Observação opcional (ex: muitos empates fora de casa ou poupança antes da copa)"
+                      className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onApplyCompetitionFeedback({
+                          leagueSlug: selectedLeague,
+                          competitionLabel: activeCompOption.label,
+                          rating: draftRating,
+                          note: draftNote.trim() || undefined,
+                          weights: draftWeights,
+                          updatedAt: new Date().toISOString(),
+                          aiAdjusted: false,
+                        });
+                        setIsFeedbackOpen(false);
+                      }}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                    >
+                      Aplicar feedback e recalibrar IA
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isFeedbackOpen && !tip.aiEnhanced && !isCalibratingAi && !aiError && (
+            <div className="mb-3 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setIsFeedbackOpen(true)}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>Feedback e pesos da competição</span>
+              </button>
+            </div>
+          )}
+
           {/* Legs Grid */}
           <div className={gridColsClass}>
             {tip.legs.map((leg, idx) => (
@@ -698,7 +1184,36 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                     </span>
                   </div>
 
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                  {leg.aiCalibrated && (
+                    <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-2.5 py-2 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                        <span className={`font-semibold ${getRiskLabelAndStyle(leg.riskLevel).textClass}`}>
+                          {getRiskLabelAndStyle(leg.riskLevel).label}
+                        </span>
+                        {leg.originalProbabilityPct !== undefined &&
+                          (leg.originalProbabilityPct !== leg.probabilityPct ||
+                            (leg.originalMarketLabel &&
+                              leg.originalMarketLabel !== leg.marketLabel)) && (
+                            <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                              Base {leg.originalProbabilityPct}% → IA {leg.probabilityPct}%
+                            </span>
+                          )}
+                      </div>
+                      {leg.championshipContext && (
+                        <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200 leading-snug">
+                          {leg.championshipContext}
+                        </p>
+                      )}
+                      {leg.originalMarketLabel &&
+                        leg.originalMarketLabel !== leg.marketLabel && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Protegido de {leg.originalMarketLabel}
+                          </p>
+                        )}
+                    </div>
+                  )}
+
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
                     {leg.rationale}
                   </p>
                 </div>

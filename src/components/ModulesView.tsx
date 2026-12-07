@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { ExternalLink, AlertCircle, RotateCcw } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, ExternalLink, RotateCcw } from 'lucide-react';
+import { AnimatePresence, animate, motion } from 'framer-motion';
 import { CompetitionFlag } from './CompetitionFlag.tsx';
 import { LastFiveGoalsChart } from './LastFiveGoalsChart.tsx';
 import { TeamCrest } from './TeamCrest.tsx';
@@ -26,7 +27,45 @@ interface ModulesViewProps {
   contextDelta: { home: number; away: number };
   onChangeContextDelta: (next: { home: number; away: number }) => void;
   onResetContextDelta: () => void;
+  onChangeWeights?: (next: {
+    recentFormWeight: number;
+    homeAdvantageMultiplier: number;
+  }) => void;
 }
+
+const AnimatedMetricValue: React.FC<{
+  value: number;
+  decimals?: number;
+  suffix?: string;
+  showSign?: boolean;
+}> = ({ value, decimals = 1, suffix = '', showSign = false }) => {
+  const [displayValue, setDisplayValue] = useState(value);
+  const prevValueRef = useRef(value);
+
+  useEffect(() => {
+    const from = prevValueRef.current;
+    prevValueRef.current = value;
+    if (Math.abs(from - value) < 0.001) {
+      setDisplayValue(value);
+      return;
+    }
+    const controls = animate(from, value, {
+      duration: 0.34,
+      ease: [0.22, 1, 0.36, 1],
+      onUpdate: (latest) => setDisplayValue(latest),
+    });
+    return () => controls.stop();
+  }, [value]);
+
+  const prefix = showSign && displayValue >= 0 ? '+' : '';
+  return (
+    <>
+      {prefix}
+      {displayValue.toFixed(decimals)}
+      {suffix}
+    </>
+  );
+};
 
 function fmtNum(value: number | null | undefined, suffix = ''): string {
   if (value === null || value === undefined || Number.isNaN(value)) return 'N/D';
@@ -50,6 +89,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
   contextDelta,
   onChangeContextDelta,
   onResetContextDelta,
+  onChangeWeights,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<ModuleSubTab>('poisson');
   const { data, sources } = analysis;
@@ -66,6 +106,22 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
   const isContextModified =
     Math.abs(contextDelta.home - data.module5Context.contextualImpactHome) > 0.005 ||
     Math.abs(contextDelta.away - data.module5Context.contextualImpactAway) > 0.005;
+
+  const isWeightModified =
+    Math.abs(settings.recentFormWeight - 0.35) > 0.005 ||
+    Math.abs(settings.homeAdvantageMultiplier - 1.12) > 0.005;
+
+  const poissonParamKey = [
+    analysis.id,
+    settings.recentFormWeight.toFixed(2),
+    settings.homeAdvantageMultiplier.toFixed(2),
+    contextDelta.home.toFixed(2),
+    contextDelta.away.toFixed(2),
+    settings.activeModules.lastFive ? 1 : 0,
+    settings.activeModules.headToHead ? 1 : 0,
+    settings.activeModules.standings ? 1 : 0,
+    settings.activeModules.contextFactors ? 1 : 0,
+  ].join('|');
 
   return (
     <div className="space-y-4">
@@ -95,7 +151,12 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
       {/* POISSON TAB */}
       {activeSubTab === 'poisson' && (
         <div className="space-y-4">
-          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
+          <motion.section
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5"
+          >
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
               <div>
                 <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -105,9 +166,30 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                   Linhas: gols de {data.homeTeam.name} · Colunas: gols de {data.awayTeam.name}
                 </p>
               </div>
-              <span className="font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                λ {model.expectedGoalsHome.toFixed(2)} × {model.expectedGoalsAway.toFixed(2)}
-              </span>
+              <div className="flex items-center gap-2.5">
+                <AnimatePresence mode="wait">
+                  {(isContextModified || isWeightModified) && (
+                    <motion.span
+                      key={poissonParamKey}
+                      initial={{ opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: 4 }}
+                      transition={{ duration: 0.22 }}
+                      className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400"
+                    >
+                      Parâmetros aplicados
+                    </motion.span>
+                  )}
+                </AnimatePresence>
+                <motion.span
+                  animate={{ opacity: [0.82, 1] }}
+                  transition={{ duration: 0.25 }}
+                  className="font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums"
+                >
+                  λ <AnimatedMetricValue value={model.expectedGoalsHome} decimals={2} /> ×{' '}
+                  <AnimatedMetricValue value={model.expectedGoalsAway} decimals={2} />
+                </motion.span>
+              </div>
             </div>
 
             <div className="overflow-x-auto -mx-1 px-1">
@@ -151,12 +233,30 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
 
                         return (
                           <td key={awayG} className="p-0.5 sm:p-1">
-                            <div
-                              className={`rounded-lg py-1.5 sm:py-2 px-1 sm:px-1.5 ${cellBg}`}
+                            <motion.div
+                              animate={{
+                                scale: isBest ? 1.03 : 1,
+                              }}
+                              transition={{
+                                duration: 0.28,
+                                ease: [0.22, 1, 0.36, 1],
+                              }}
+                              className={`relative rounded-lg py-1.5 sm:py-2 px-1 sm:px-1.5 transition-colors duration-300 ${cellBg}`}
                               title={`${homeG} x ${awayG}: ${prob}%`}
                             >
-                              {prob.toFixed(1)}%
-                            </div>
+                              {isBest && (
+                                <motion.span
+                                  layoutId="poisson-best-score-ring"
+                                  transition={{
+                                    type: 'spring',
+                                    stiffness: 380,
+                                    damping: 32,
+                                  }}
+                                  className="pointer-events-none absolute inset-0 rounded-lg ring-2 ring-emerald-500/80 dark:ring-emerald-400/80"
+                                />
+                              )}
+                              <AnimatedMetricValue value={prob} decimals={1} suffix="%" />
+                            </motion.div>
                           </td>
                         );
                       })}
@@ -173,21 +273,27 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
               </h4>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {model.topScorelines.map((item) => (
-                  <div
+                  <motion.div
+                    layout
                     key={`${item.homeGoals}-${item.awayGoals}`}
-                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-xs"
+                    transition={{
+                      type: 'spring',
+                      stiffness: 360,
+                      damping: 30,
+                    }}
+                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-xs transition-colors duration-300"
                   >
                     <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                       {item.homeGoals} x {item.awayGoals}
                     </span>
                     <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-                      {item.probability.toFixed(1)}%
+                      <AnimatedMetricValue value={item.probability} decimals={1} suffix="%" />
                     </span>
-                  </div>
+                  </motion.div>
                 ))}
               </div>
             </div>
-          </section>
+          </motion.section>
 
           {/* Visual Performance Comparator (5-Attribute Radar Chart) */}
           <TeamPerformanceRadar data={data} model={model} />
@@ -226,18 +332,44 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                 <div className="py-2.5 flex items-center justify-between gap-2">
                   <span className="text-slate-600 dark:text-slate-300">Multiplicador mando de campo</span>
                   <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                    {model.methodologyBreakdown.homeAdvantageBoost.toFixed(2)}x
+                    <AnimatedMetricValue
+                      value={model.methodologyBreakdown.homeAdvantageBoost}
+                      decimals={2}
+                      suffix="x"
+                    />
                   </span>
                 </div>
                 <div className="py-2.5 flex items-center justify-between gap-2">
                   <span className="text-slate-600 dark:text-slate-300">Ajuste contextual (Módulo 5)</span>
                   <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                    {model.methodologyBreakdown.contextualDeltaHome >= 0 ? '+' : ''}
-                    {model.methodologyBreakdown.contextualDeltaHome} /{' '}
-                    {model.methodologyBreakdown.contextualDeltaAway >= 0 ? '+' : ''}
-                    {model.methodologyBreakdown.contextualDeltaAway}
+                    <AnimatedMetricValue
+                      value={model.methodologyBreakdown.contextualDeltaHome}
+                      decimals={2}
+                      showSign
+                    />{' '}
+                    /{' '}
+                    <AnimatedMetricValue
+                      value={model.methodologyBreakdown.contextualDeltaAway}
+                      decimals={2}
+                      showSign
+                    />
                   </span>
                 </div>
+                {(model.methodologyBreakdown.xgAdjustmentHome !== undefined ||
+                  model.methodologyBreakdown.venueSplitApplied !== undefined) && (
+                  <div className="py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      Calibração xG/xGA e Mando real
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {(model.methodologyBreakdown.xgAdjustmentHome ?? 0) >= 0 ? '+' : ''}
+                      {(model.methodologyBreakdown.xgAdjustmentHome ?? 0).toFixed(2)} /{' '}
+                      {(model.methodologyBreakdown.xgAdjustmentAway ?? 0) >= 0 ? '+' : ''}
+                      {(model.methodologyBreakdown.xgAdjustmentAway ?? 0).toFixed(2)} ·{' '}
+                      {model.methodologyBreakdown.venueSplitApplied ? 'Mando filtrado' : 'Geral'}
+                    </span>
+                  </div>
+                )}
               </div>
             </section>
 
@@ -245,16 +377,22 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div className="min-w-0">
                   <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    Simulador de impacto contextual
+                    Simulador de peso e impacto contextual
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Ajuste desfalques ou motivação para recalcular em tempo real
+                    Ajuste os pesos ou o delta contextual para recalcular a matriz com transição suave
                   </p>
                 </div>
-                {isContextModified && (
+                {(isContextModified || isWeightModified) && (
                   <button
                     type="button"
-                    onClick={onResetContextDelta}
+                    onClick={() => {
+                      onResetContextDelta();
+                      onChangeWeights?.({
+                        recentFormWeight: 0.35,
+                        homeAdvantageMultiplier: 1.12,
+                      });
+                    }}
                     className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 shrink-0 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -267,7 +405,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                 <div>
                   <div className="flex justify-between text-xs mb-1.5">
                     <span className="font-medium text-emerald-800 dark:text-emerald-300">
-                      Impacto em {data.homeTeam.name}
+                      Delta de contexto · {data.homeTeam.name}
                     </span>
                     <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
                       {contextDelta.home >= 0 ? '+' : ''}
@@ -293,7 +431,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                 <div>
                   <div className="flex justify-between text-xs mb-1.5">
                     <span className="font-medium text-blue-800 dark:text-blue-300">
-                      Impacto em {data.awayTeam.name}
+                      Delta de contexto · {data.awayTeam.name}
                     </span>
                     <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
                       {contextDelta.away >= 0 ? '+' : ''}
@@ -315,6 +453,60 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                     className="w-full accent-blue-700 dark:accent-blue-500 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg cursor-pointer"
                   />
                 </div>
+
+                {onChangeWeights && (
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex justify-between text-xs mb-1.5">
+                        <span className="font-medium text-slate-700 dark:text-slate-200">
+                          Peso da forma recente
+                        </span>
+                        <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                          {Math.round(settings.recentFormWeight * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={0.55}
+                        step={0.05}
+                        value={settings.recentFormWeight}
+                        onChange={(e) =>
+                          onChangeWeights({
+                            recentFormWeight: parseFloat(e.target.value),
+                            homeAdvantageMultiplier: settings.homeAdvantageMultiplier,
+                          })
+                        }
+                        className="w-full accent-emerald-700 dark:accent-emerald-500 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg cursor-pointer"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-xs mb-1.5">
+                        <span className="font-medium text-slate-700 dark:text-slate-200">
+                          Fator mando de campo
+                        </span>
+                        <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                          {settings.homeAdvantageMultiplier.toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1.0}
+                        max={1.25}
+                        step={0.01}
+                        value={settings.homeAdvantageMultiplier}
+                        onChange={(e) =>
+                          onChangeWeights({
+                            recentFormWeight: settings.recentFormWeight,
+                            homeAdvantageMultiplier: parseFloat(e.target.value),
+                          })
+                        }
+                        className="w-full accent-emerald-700 dark:accent-emerald-500 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
           </div>
@@ -406,8 +598,19 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                 </div>
               </div>
 
-              {(stats.homeSummary || stats.awaySummary) && (
+              {(stats.homeSummary || stats.awaySummary || stats.venueFilteredSummary) && (
                 <div className="py-2.5 border-b border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                  {stats.venueFilteredSummary && (
+                    <div className="text-emerald-800 dark:text-emerald-300">
+                      <span className="font-semibold">
+                        Recorte no mando ({label === 'Mandante' ? 'só em casa' : 'só fora'}):
+                      </span>{' '}
+                      {stats.venueFilteredSummary}
+                      {typeof stats.venueAvgGoalsScored === 'number' &&
+                        typeof stats.venueAvgGoalsConceded === 'number' &&
+                        ` · Média ${stats.venueAvgGoalsScored.toFixed(2)} pró / ${stats.venueAvgGoalsConceded.toFixed(2)} sofr.`}
+                    </div>
+                  )}
                   {stats.homeSummary && (
                     <div>
                       <span className="font-medium text-slate-800 dark:text-slate-100">Em casa:</span>{' '}
@@ -667,10 +870,36 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
                 {[
                   {
+                    enabled: true,
+                    label: 'xG estimado / xGA cedido',
+                    h: `${fmtNum(data.module4Complementary.home.avgXg)} / ${fmtNum(
+                      data.module4Complementary.home.avgXga
+                    )}`,
+                    a: `${fmtNum(data.module4Complementary.away.avgXg)} / ${fmtNum(
+                      data.module4Complementary.away.avgXga
+                    )}`,
+                  },
+                  {
+                    enabled: true,
+                    label: 'Saldo Gols − xG (Regressão)',
+                    h:
+                      typeof data.module4Complementary.home.goalsMinusXg === 'number'
+                        ? `${data.module4Complementary.home.goalsMinusXg >= 0 ? '+' : ''}${data.module4Complementary.home.goalsMinusXg.toFixed(2)}`
+                        : 'N/D',
+                    a:
+                      typeof data.module4Complementary.away.goalsMinusXg === 'number'
+                        ? `${data.module4Complementary.away.goalsMinusXg >= 0 ? '+' : ''}${data.module4Complementary.away.goalsMinusXg.toFixed(2)}`
+                        : 'N/D',
+                  },
+                  {
                     enabled: settings.activeModules.corners,
-                    label: 'Média de escanteios',
-                    h: fmtNum(data.module4Complementary.home.avgCorners),
-                    a: fmtNum(data.module4Complementary.away.avgCorners),
+                    label: 'Escanteios (pró / cedidos)',
+                    h: `${fmtNum(data.module4Complementary.home.avgCorners)} / ${fmtNum(
+                      data.module4Complementary.home.avgCornersConceded
+                    )}`,
+                    a: `${fmtNum(data.module4Complementary.away.avgCorners)} / ${fmtNum(
+                      data.module4Complementary.away.avgCornersConceded
+                    )}`,
                   },
                   {
                     enabled: settings.activeModules.cards,
@@ -680,21 +909,57 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                   },
                   {
                     enabled: true,
-                    label: 'Finalizações por jogo',
-                    h: fmtNum(data.module4Complementary.home.avgShots),
-                    a: fmtNum(data.module4Complementary.away.avgShots),
+                    label: 'Finalizações (pró / cedidas)',
+                    h: `${fmtNum(data.module4Complementary.home.avgShots)} / ${fmtNum(
+                      data.module4Complementary.home.avgShotsConceded
+                    )}`,
+                    a: `${fmtNum(data.module4Complementary.away.avgShots)} / ${fmtNum(
+                      data.module4Complementary.away.avgShotsConceded
+                    )}`,
                   },
                   {
                     enabled: true,
-                    label: 'Finalizações no gol',
-                    h: fmtNum(data.module4Complementary.home.avgShotsOnTarget),
-                    a: fmtNum(data.module4Complementary.away.avgShotsOnTarget),
+                    label: 'No gol (pró / cedidas)',
+                    h: `${fmtNum(data.module4Complementary.home.avgShotsOnTarget)} / ${fmtNum(
+                      data.module4Complementary.home.avgShotsOnTargetConceded
+                    )}`,
+                    a: `${fmtNum(data.module4Complementary.away.avgShotsOnTarget)} / ${fmtNum(
+                      data.module4Complementary.away.avgShotsOnTargetConceded
+                    )}`,
+                  },
+                  {
+                    enabled: true,
+                    label: 'No gol no mando (pró / cedidas)',
+                    h: `${fmtNum(data.module4Complementary.home.venueShotsOnTargetAvg)} / ${fmtNum(
+                      data.module4Complementary.home.venueShotsOnTargetConcededAvg
+                    )}`,
+                    a: `${fmtNum(data.module4Complementary.away.venueShotsOnTargetAvg)} / ${fmtNum(
+                      data.module4Complementary.away.venueShotsOnTargetConcededAvg
+                    )}`,
                   },
                   {
                     enabled: true,
                     label: 'Posse de bola média',
                     h: fmtNum(data.module4Complementary.home.avgPossessionPct, '%'),
                     a: fmtNum(data.module4Complementary.away.avgPossessionPct, '%'),
+                  },
+                  {
+                    enabled: settings.activeModules.goalsAndBtts,
+                    label: 'Over 0,5 gols no 1º Tempo (HT)',
+                    h: fmtNum(data.module4Complementary.home.over05HtPct, '%'),
+                    a: fmtNum(data.module4Complementary.away.over05HtPct, '%'),
+                  },
+                  {
+                    enabled: settings.activeModules.goalsAndBtts,
+                    label: "Gols após 70' (pró / sofridos)",
+                    h: `${fmtNum(data.module4Complementary.home.lateGoalsScoredPct, '%')} / ${fmtNum(
+                      data.module4Complementary.home.lateGoalsConcededPct,
+                      '%'
+                    )}`,
+                    a: `${fmtNum(data.module4Complementary.away.lateGoalsScoredPct, '%')} / ${fmtNum(
+                      data.module4Complementary.away.lateGoalsConcededPct,
+                      '%'
+                    )}`,
                   },
                   {
                     enabled: settings.activeModules.goalsAndBtts,
@@ -730,6 +995,24 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
               </tbody>
             </table>
           </div>
+
+          {(data.module4Complementary.home.regressionAlert ||
+            data.module4Complementary.away.regressionAlert) && (
+            <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs">
+              {data.module4Complementary.home.regressionAlert && (
+                <p className="text-amber-800 dark:text-amber-300">
+                  <strong className="font-semibold">{data.homeTeam.name}:</strong>{' '}
+                  {data.module4Complementary.home.regressionAlert}
+                </p>
+              )}
+              {data.module4Complementary.away.regressionAlert && (
+                <p className="text-amber-800 dark:text-amber-300">
+                  <strong className="font-semibold">{data.awayTeam.name}:</strong>{' '}
+                  {data.module4Complementary.away.regressionAlert}
+                </p>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -758,9 +1041,21 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {[
-              { team: data.homeTeam, ctx: data.module5Context.homeTeamContext, tone: 'emerald' },
-              { team: data.awayTeam, ctx: data.module5Context.awayTeamContext, tone: 'blue' },
-            ].map(({ team, ctx, tone }) => (
+              {
+                team: data.homeTeam,
+                ctx: data.module5Context.homeTeamContext,
+                mustWin: data.module5Context.mustWinHome,
+                congestion: data.module5Context.scheduleCongestionHome,
+                tone: 'emerald',
+              },
+              {
+                team: data.awayTeam,
+                ctx: data.module5Context.awayTeamContext,
+                mustWin: data.module5Context.mustWinAway,
+                congestion: data.module5Context.scheduleCongestionAway,
+                tone: 'blue',
+              },
+            ].map(({ team, ctx, mustWin, congestion, tone }) => (
               <section
                 key={team.name}
                 className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 space-y-3"
@@ -789,6 +1084,22 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                     Descanso: {ctx.restDays !== null && ctx.restDays !== undefined ? `${ctx.restDays} dias` : 'N/D'}
                   </span>
                 </div>
+
+                {mustWin && (
+                  <div className="text-xs text-slate-700 dark:text-slate-200">
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      Necessidade de vitória:{' '}
+                    </span>
+                    {mustWin}
+                  </div>
+                )}
+
+                {congestion && (
+                  <div className="text-xs text-amber-800 dark:text-amber-300">
+                    <span className="font-semibold">Calendário e fadiga: </span>
+                    {congestion}
+                  </div>
+                )}
 
                 <div>
                   <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">

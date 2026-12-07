@@ -260,6 +260,9 @@ service cloud.firestore {
           'stake',
           'potentialReturn',
           'status',
+          'betType',
+          'cashedOutAmount',
+          'cashedOutAt',
           'source',
           'bookmaker',
           'notes',
@@ -282,7 +285,11 @@ service cloud.firestore {
         && data.totalOdd is number && data.totalOdd >= 1 && data.totalOdd <= 100000
         && data.stake is number && data.stake >= 0 && data.stake <= 10000000
         && data.potentialReturn is number && data.potentialReturn >= 0 && data.potentialReturn <= 100000000
-        && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'won', 'lost']
+        && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'won', 'lost', 'cashed_out']
+        && (!('betType' in data) || (data.betType is string && data.betType.size() <= 20 && data.betType in ['single', 'multiple', 'sgp']))
+        && (!('cashedOutAmount' in data) || (data.cashedOutAmount is number && data.cashedOutAmount >= 0 && data.cashedOutAmount <= 100000000))
+        && (!('cashedOutAt' in data) || (data.cashedOutAt is string && data.cashedOutAt.size() >= 1 && data.cashedOutAt.size() <= 64))
+        && (data.status != 'cashed_out' || (('cashedOutAmount' in data) && data.cashedOutAmount is number && data.cashedOutAmount >= 0 && data.cashedOutAmount <= 100000000 && ('cashedOutAt' in data) && data.cashedOutAt is string && data.cashedOutAt.size() >= 1 && data.cashedOutAt.size() <= 64))
         && (!('source' in data) || (data.source is string && data.source.size() <= 20 && data.source in ['tip', 'image']))
         && (!('bookmaker' in data) || (data.bookmaker is string && data.bookmaker.size() <= 100))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
@@ -486,10 +493,17 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().id == existing().id
         && incoming().tipSignature == existing().tipSignature
+        && incoming().stake == existing().stake
+        && incoming().totalOdd == existing().totalOdd
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'status', 'resolvedAt', 'updatedAt'])
+          (existing().status != 'cashed_out'
+            && incoming().status in ['pending', 'won', 'lost']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'status', 'resolvedAt', 'updatedAt']))
+          || (existing().status == 'pending'
+            && incoming().status == 'cashed_out'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cashedOutAmount', 'cashedOutAt', 'resolvedAt', 'updatedAt']))
         );
       allow delete: if isValidId(userId) && isValidId(multipleId) && isOwner(userId);
     }

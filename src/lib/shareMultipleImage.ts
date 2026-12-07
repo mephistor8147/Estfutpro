@@ -357,11 +357,12 @@ export async function generateMultipleTipPng(
 }
 
 export interface SuperCombinedImagePayload {
-  mode: 'multi' | 'same-game';
+  mode: 'multi' | 'same-game' | 'same-game-multi';
   scopeLabel: string;
   updatedAt: string;
   legs: SuperCombinedLeg[];
   sameGame?: SuperSameGameCombo | null;
+  sameGameCombos?: SuperSameGameCombo[];
   combinedProbabilityPct: number;
   avgProbabilityPct: number;
   fairOddEstimate: number;
@@ -390,10 +391,33 @@ export function buildSuperCombinedWhatsappText(
     scopeLabel,
     legs,
     sameGame,
+    sameGameCombos,
     combinedProbabilityPct,
     avgProbabilityPct,
     fairOddEstimate,
   } = payload;
+
+  if (mode === 'same-game-multi' && sameGameCombos && sameGameCombos.length > 0) {
+    const lines = [
+      `*Super Dica Combinada · Múltipla Mesmo Jogo + Vários* (CampoStats)`,
+      ``,
+    ];
+    sameGameCombos.forEach((combo, gIdx) => {
+      lines.push(
+        `*Jogo ${gIdx + 1}: ${combo.homeTeam} × ${combo.awayTeam}* (${combo.competition}) · ${combo.combinedProbabilityPct}% (@${combo.fairOddEstimate.toFixed(2)})`
+      );
+      combo.picks.forEach((pick, pIdx) => {
+        lines.push(
+          `   ${pIdx + 1}. *${pick.marketLabel}* · ${pick.probabilityPct}% (@${pick.fairOdd.toFixed(2)})`
+        );
+      });
+      lines.push(``);
+    });
+    lines.push(`Probabilidade combinada: *${combinedProbabilityPct}%*`);
+    lines.push(`Média por mercado: *${avgProbabilityPct}%*`);
+    lines.push(`Odd justa estimada: *${fairOddEstimate.toFixed(2)}x*`);
+    return lines.join('\n');
+  }
 
   if (mode === 'same-game' && sameGame) {
     const lines = [
@@ -445,23 +469,44 @@ export async function generateSuperCombinedTipPng(
     updatedAt,
     legs,
     sameGame,
+    sameGameCombos,
     combinedProbabilityPct,
     avgProbabilityPct,
     fairOddEstimate,
   } = payload;
 
+  const isSameGameMulti =
+    mode === 'same-game-multi' && Boolean(sameGameCombos && sameGameCombos.length > 0);
   const isSameGame = mode === 'same-game' && Boolean(sameGame);
   const width = 1080;
   const paddingX = 64;
   const cardWidth = width - paddingX * 2;
-  const legCardHeight = isSameGame ? 188 : 236;
+  const legCardHeight = isSameGame || isSameGameMulti ? 188 : 236;
   const legGap = 22;
-  const legsCount = legs.length;
+  const legsCount = isSameGameMulti && sameGameCombos
+    ? sameGameCombos.reduce((acc, c) => acc + c.picks.length, 0)
+    : legs.length;
 
   const headerHeight = 196;
   const matchBannerHeight = isSameGame ? 148 : 0;
-  const legsBlockHeight =
-    legsCount * legCardHeight + Math.max(0, legsCount - 1) * legGap;
+  const multiMatchBannerHeight = 108;
+  const multiMatchGroupGap = 28;
+  const multiMatchBlocksHeight =
+    isSameGameMulti && sameGameCombos
+      ? sameGameCombos.reduce(
+          (acc, c, idx) =>
+            acc +
+            multiMatchBannerHeight +
+            16 +
+            c.picks.length * legCardHeight +
+            Math.max(0, c.picks.length - 1) * legGap +
+            (idx < sameGameCombos.length - 1 ? multiMatchGroupGap : 0),
+          0
+        )
+      : 0;
+  const legsBlockHeight = isSameGameMulti
+    ? multiMatchBlocksHeight
+    : legsCount * legCardHeight + Math.max(0, legsCount - 1) * legGap;
   const summaryHeight = 158;
   const footerHeight = 88;
   const height =
@@ -504,9 +549,11 @@ export async function generateSuperCombinedTipPng(
 
   cursorY += 54;
   ctx.fillStyle = '#F8FAFC';
-  const mainTitle = isSameGame
-    ? 'SUPER DICA COMBINADA · MESMO JOGO'
-    : 'SUPER DICA COMBINADA · MULTI-JOGOS';
+  const mainTitle = isSameGameMulti
+    ? 'SUPER COMBINADA · MESMO JOGO + VÁRIOS'
+    : isSameGame
+      ? 'SUPER DICA COMBINADA · MESMO JOGO'
+      : 'SUPER DICA COMBINADA · MULTI-JOGOS';
   ctx.font = '700 50px "Barlow Condensed", "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.fillText(mainTitle, paddingX, cursorY + 44, cardWidth);
 
@@ -587,8 +634,7 @@ export async function generateSuperCombinedTipPng(
     cursorY += matchBannerHeight + 24;
   }
 
-  // Selection Cards
-  legs.forEach((leg) => {
+  const drawSelectionCard = (leg: SuperCombinedLeg, compactMatchBanner: boolean) => {
     const cardY = cursorY;
     const catColor = getCanvasCategoryHex(leg.category);
 
@@ -603,13 +649,12 @@ export async function generateSuperCombinedTipPng(
     const innerRight = paddingX + cardWidth - 32;
     const innerWidth = cardWidth - 64;
 
-    // Top row: Category accent + competition/date or stat highlight
     ctx.fillStyle = catColor;
     ctx.font = '700 21px "Plus Jakarta Sans", system-ui, sans-serif';
     const catLabel = leg.categoryLabel.toUpperCase();
     ctx.fillText(catLabel, innerX, cardY + 38);
 
-    const topRightText = isSameGame
+    const topRightText = compactMatchBanner
       ? leg.statHighlight
       : `${leg.competition || ''} · ${leg.dateLabel}`;
     ctx.fillStyle = '#94A3B8';
@@ -619,7 +664,7 @@ export async function generateSuperCombinedTipPng(
 
     let pickY = cardY + 86;
 
-    if (!isSameGame) {
+    if (!compactMatchBanner) {
       ctx.fillStyle = '#F8FAFC';
       ctx.font = '700 32px "Plus Jakarta Sans", system-ui, sans-serif';
       ctx.fillText(
@@ -631,7 +676,6 @@ export async function generateSuperCombinedTipPng(
       pickY = cardY + 132;
     }
 
-    // Market pick + Prob% + Fair Odd
     const oddText = `@${leg.fairOdd.toFixed(2)}`;
     const probText = `${leg.probabilityPct}%`;
 
@@ -650,7 +694,6 @@ export async function generateSuperCombinedTipPng(
     ctx.font = '700 28px "Plus Jakarta Sans", system-ui, sans-serif';
     ctx.fillText(leg.marketLabel, innerX, pickY, pickMaxW);
 
-    // Hit Margin Progress Bar
     const barY = pickY + 18;
     drawRoundedRect(ctx, innerX, barY, innerWidth, 10, 5);
     ctx.fillStyle = 'rgba(51, 65, 85, 0.85)';
@@ -664,10 +707,9 @@ export async function generateSuperCombinedTipPng(
     ctx.fillStyle = catColor;
     ctx.fill();
 
-    // Rationale / stat highlight
     ctx.fillStyle = '#CBD5E1';
     ctx.font = '400 20px "Plus Jakarta Sans", system-ui, sans-serif';
-    const subText = isSameGame
+    const subText = compactMatchBanner
       ? leg.rationale
       : `${leg.statHighlight} · ${leg.rationale}`;
     const wrapped = wrapTextLines(ctx, subText, innerWidth, 2);
@@ -676,7 +718,69 @@ export async function generateSuperCombinedTipPng(
     });
 
     cursorY += legCardHeight + legGap;
-  });
+  };
+
+  if (isSameGameMulti && sameGameCombos) {
+    sameGameCombos.forEach((combo, gIdx) => {
+      drawRoundedRect(ctx, paddingX, cursorY, cardWidth, multiMatchBannerHeight, 20);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.38)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const innerX = paddingX + 28;
+      const innerRight = paddingX + cardWidth - 28;
+
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '600 19px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(
+        `JOGO ${gIdx + 1} · ${combo.competition.toUpperCase()}`,
+        innerX,
+        cursorY + 36,
+        cardWidth - 260
+      );
+
+      const comboOddText = `@${combo.fairOddEstimate.toFixed(2)}`;
+      const comboProbText = `${combo.combinedProbabilityPct}%`;
+      ctx.font = '700 24px "JetBrains Mono", monospace';
+      const cOddW = ctx.measureText(comboOddText).width;
+      const cProbW = ctx.measureText(comboProbText).width;
+
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillText(comboOddText, innerRight - cOddW, cursorY + 72);
+      ctx.fillStyle = '#34D399';
+      ctx.fillText(comboProbText, innerRight - cOddW - 16 - cProbW, cursorY + 72);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 32px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(
+        `${combo.homeTeam} × ${combo.awayTeam}`,
+        innerX,
+        cursorY + 78,
+        cardWidth - 56 - cOddW - cProbW - 32
+      );
+
+      cursorY += multiMatchBannerHeight + 16;
+
+      combo.picks.forEach((pick, pIdx) => {
+        drawSelectionCard(pick, true);
+        if (pIdx === combo.picks.length - 1) {
+          cursorY -= legGap;
+        }
+      });
+
+      if (gIdx < sameGameCombos.length - 1) {
+        cursorY += multiMatchGroupGap;
+      } else {
+        cursorY += legGap;
+      }
+    });
+  } else {
+    legs.forEach((leg) => {
+      drawSelectionCard(leg, isSameGame);
+    });
+  }
 
   cursorY += 10;
 
@@ -741,7 +845,11 @@ export async function generateSuperCombinedTipPng(
 
   const dataUrl = canvas.toDataURL('image/png');
   const dateTag = new Date().toISOString().slice(0, 10);
-  const modeTag = isSameGame ? 'mesmo-jogo' : 'multi-jogos';
+  const modeTag = isSameGameMulti
+    ? 'mesmo-jogo-multi'
+    : isSameGame
+      ? 'mesmo-jogo'
+      : 'multi-jogos';
   return {
     blob,
     dataUrl,
@@ -811,14 +919,18 @@ export function buildMultipleResultWhatsappText(
       ? 'ACERTO'
       : item.status === 'lost'
         ? 'PERDA'
-        : 'EM ANDAMENTO';
+        : item.status === 'cashed_out'
+          ? 'CASH-OUT'
+          : 'EM ANDAMENTO';
 
   const netValue =
     item.status === 'won'
       ? item.potentialReturn - item.stake
       : item.status === 'lost'
         ? -item.stake
-        : 0;
+        : item.status === 'cashed_out'
+          ? (item.cashedOutAmount ?? 0) - item.stake
+          : 0;
 
   const netStr =
     item.status === 'pending'
@@ -907,14 +1019,23 @@ export async function generateMultipleResultPng(
             glow: 'rgba(244, 63, 94, 0.22)',
             sumStart: 'rgba(136, 19, 55, 0.45)',
           }
-        : {
-            label: 'EM ANDAMENTO',
-            hex: '#FBBF24',
-            pillBg: 'rgba(245, 158, 11, 0.18)',
-            pillBorder: 'rgba(251, 191, 36, 0.55)',
-            glow: 'rgba(245, 158, 11, 0.2)',
-            sumStart: 'rgba(120, 53, 15, 0.42)',
-          };
+        : item.status === 'cashed_out'
+          ? {
+              label: 'CASH-OUT',
+              hex: '#38BDF8',
+              pillBg: 'rgba(56, 189, 248, 0.18)',
+              pillBorder: 'rgba(56, 189, 248, 0.55)',
+              glow: 'rgba(56, 189, 248, 0.22)',
+              sumStart: 'rgba(12, 74, 110, 0.48)',
+            }
+          : {
+              label: 'EM ANDAMENTO',
+              hex: '#FBBF24',
+              pillBg: 'rgba(245, 158, 11, 0.18)',
+              pillBorder: 'rgba(251, 191, 36, 0.55)',
+              glow: 'rgba(245, 158, 11, 0.2)',
+              sumStart: 'rgba(120, 53, 15, 0.42)',
+            };
 
   // Background
   const bgGrad = ctx.createLinearGradient(0, 0, width, height);
@@ -1203,7 +1324,9 @@ export async function generateMultipleResultPng(
       ? item.potentialReturn - item.stake
       : item.status === 'lost'
         ? -item.stake
-        : 0;
+        : item.status === 'cashed_out'
+          ? (item.cashedOutAmount ?? 0) - item.stake
+          : 0;
   const netStr =
     item.status === 'pending'
       ? 'Em aberto'
