@@ -2293,6 +2293,7 @@ export default function App() {
     ...(globalConfig.bettingMenuEnabled || isAdmin ? (['betting'] as AppTab[]) : []),
     'tips',
     'fixtures',
+    'modules',
     'history',
   ];
   const mobilePrimaryItems = navItems.filter((i) =>
@@ -2418,7 +2419,7 @@ export default function App() {
                   disabled={isSigningOut}
                   aria-label="Sair da conta"
                   title="Sair da conta"
-                  className="inline-flex min-h-[44px] min-w-[44px] px-2 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:border-rose-200 dark:hover:border-rose-900/70 hover:text-rose-700 dark:hover:text-rose-300 text-slate-600 dark:text-slate-300 text-xs font-semibold items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                  className="hidden sm:inline-flex min-h-[44px] min-w-[44px] px-2 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:border-rose-200 dark:hover:border-rose-900/70 hover:text-rose-700 dark:hover:text-rose-300 text-slate-600 dark:text-slate-300 text-xs font-semibold items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
                 >
                   <LogOut className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden md:inline">
@@ -2455,6 +2456,21 @@ export default function App() {
                   <span className="hidden sm:inline">Tema escuro</span>
                 </>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsMobileMoreOpen((prev) => !prev)}
+              aria-expanded={isMobileMoreOpen}
+              aria-label="Abrir menu Mais"
+              className={`md:hidden min-h-[44px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                isSecondaryActive || isMobileMoreOpen
+                  ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <Menu className="w-4 h-4 shrink-0" />
+              <span>Mais</span>
             </button>
           </div>
         </div>
@@ -3075,19 +3091,18 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile "Mais" Drawer Sheet for Modelos / Ajustes / Admin */}
+      {/* Mobile Top "Mais" Drawer Sheet for Ajustes / Perfil / Admin */}
       {isMobileMoreOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Mais menus do aplicativo"
-          className="md:hidden fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end justify-center"
+          className="md:hidden fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-start justify-center"
           onClick={(e) => {
             if (e.target === e.currentTarget) setIsMobileMoreOpen(false);
           }}
         >
-          <div className="w-full bg-white dark:bg-slate-900 rounded-t-3xl border-t border-slate-200 dark:border-slate-800 shadow-2xl px-4 pt-2.5 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-3">
-            <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto" />
+          <div className="w-full bg-white dark:bg-slate-900 rounded-b-3xl border-b border-slate-200 dark:border-slate-800 shadow-2xl px-4 pt-3 pb-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
                 Mais recursos e ajustes
@@ -3107,13 +3122,11 @@ export default function App() {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 const subtitle =
-                  item.id === 'modules'
-                    ? 'Analisador estatístico, 5 módulos e matriz de Poisson'
-                    : item.id === 'settings'
-                      ? 'Painel do usuário, pesquisa de jogos e notificações'
-                      : item.id === 'profile'
-                        ? 'Sua conta, nome de exibição, resumo de acertos e sincronização'
-                        : 'Configurações globais e gerenciamento de usuários';
+                  item.id === 'settings'
+                    ? 'Painel do usuário, pesquisa de jogos e notificações'
+                    : item.id === 'profile'
+                      ? 'Sua conta, nome de exibição, resumo de acertos e sincronização'
+                      : 'Configurações globais e gerenciamento de usuários';
                 return (
                   <button
                     key={item.id}
@@ -3173,10 +3186,10 @@ export default function App() {
         aria-label="Navegação principal móvel"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 pb-safe"
       >
-        {/* Phones (< md): Fits all primary destinations + Mais sheet with zero horizontal cutoff */}
+        {/* Phones (< md): Fits all primary destinations including Modelos with zero horizontal cutoff */}
         <div
           className={`md:hidden grid items-center min-h-[56px] px-0.5 ${
-            mobilePrimaryItems.length === 5 ? 'grid-cols-6' : 'grid-cols-5'
+            mobilePrimaryItems.length === 6 ? 'grid-cols-6' : 'grid-cols-5'
           }`}
         >
           {mobilePrimaryItems.map((item) => {
@@ -3200,26 +3213,6 @@ export default function App() {
               </button>
             );
           })}
-
-          <button
-            type="button"
-            onClick={() => setIsMobileMoreOpen(true)}
-            aria-expanded={isMobileMoreOpen}
-            className={`min-h-[52px] px-0.5 py-1.5 flex flex-col items-center justify-center transition-colors min-w-0 ${
-              isSecondaryActive || isMobileMoreOpen
-                ? 'text-emerald-700 dark:text-emerald-400'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            <Menu
-              className={`w-5 h-5 shrink-0 ${
-                isSecondaryActive || isMobileMoreOpen ? 'stroke-[2.25]' : 'stroke-[1.75]'
-              }`}
-            />
-            <span className="text-[9.5px] min-[390px]:text-[10px] font-medium tracking-tight mt-0.5 whitespace-nowrap">
-              Mais
-            </span>
-          </button>
         </div>
 
         {/* Tablets (md to lg-1): All tabs comfortably distributed in one row */}
