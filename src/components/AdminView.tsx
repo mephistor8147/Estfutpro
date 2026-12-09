@@ -78,6 +78,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
   } | null>(null);
   const [historyModalTab, setHistoryModalTab] = useState<'analyses' | 'multiples'>('analyses');
 
+  const [savingSwitchKey, setSavingSwitchKey] = useState<
+    'maintenanceMode' | 'bettingMenuEnabled' | null
+  >(null);
+
   useEffect(() => {
     setDraftConfig(globalConfig);
   }, [globalConfig]);
@@ -129,6 +133,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
     };
   }, [users]);
 
+  const formatSaveError = (err: unknown): string => {
+    const raw =
+      err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && typeof parsed.error === 'string') {
+        if (parsed.error.toLowerCase().includes('permission')) {
+          return 'Permissão negada no banco de dados ao salvar configurações. Verifique se sua conta de administrador está com e-mail verificado.';
+        }
+        return parsed.error;
+      }
+    } catch {
+      // Non-JSON error message
+    }
+    return raw || 'Erro ao salvar configurações globais no banco de dados.';
+  };
+
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authUser || !isAdmin) return;
@@ -139,12 +160,43 @@ export const AdminView: React.FC<AdminViewProps> = ({
       await saveAppGlobalConfig(authUser, draftConfig);
       setConfigFeedback('Configurações globais salvas e aplicadas ao aplicativo.');
       setTimeout(() => setConfigFeedback(null), 4000);
-    } catch (err: any) {
-      setConfigError(
-        err?.message || 'Erro ao salvar configurações globais no banco de dados.'
-      );
+    } catch (err: unknown) {
+      setConfigError(formatSaveError(err));
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleToggleGlobalSwitch = async (
+    key: 'maintenanceMode' | 'bettingMenuEnabled'
+  ) => {
+    if (!authUser || !isAdmin || savingSwitchKey) return;
+    const nextValue = !draftConfig[key];
+    const nextConfig: AppGlobalConfig = {
+      ...draftConfig,
+      [key]: nextValue,
+    };
+    setDraftConfig(nextConfig);
+    setSavingSwitchKey(key);
+    setConfigFeedback(null);
+    setConfigError(null);
+    try {
+      await saveAppGlobalConfig(authUser, nextConfig);
+      setConfigFeedback(
+        key === 'maintenanceMode'
+          ? nextValue
+            ? 'Modo aviso de manutenção ATIVADO para todos os usuários.'
+            : 'Modo aviso de manutenção DESATIVADO.'
+          : nextValue
+            ? 'Menu Apostas habilitado para todos os usuários.'
+            : 'Menu Apostas ocultado para usuários padrão.'
+      );
+      setTimeout(() => setConfigFeedback(null), 4000);
+    } catch (err: unknown) {
+      setDraftConfig((prev) => ({ ...prev, [key]: !nextValue }));
+      setConfigError(formatSaveError(err));
+    } finally {
+      setSavingSwitchKey(null);
     }
   };
 
@@ -365,11 +417,24 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="flex items-center justify-between gap-3 py-1">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                  Habilitar menu Apostas (jogos do dia)
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
+                  <span>Habilitar menu Apostas (jogos do dia)</span>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      draftConfig.bettingMenuEnabled
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {savingSwitchKey === 'bettingMenuEnabled'
+                      ? 'Salvando...'
+                      : draftConfig.bettingMenuEnabled
+                        ? '· Ativo'
+                        : '· Oculto'}
+                  </span>
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Controla a exibição da aba Apostas com odds do dia na navegação.
+                  Controla a exibição da aba Apostas com odds do dia na navegação (aplica imediatamente).
                 </div>
               </div>
               <button
@@ -377,13 +442,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 role="switch"
                 aria-label="Habilitar menu Apostas"
                 aria-checked={draftConfig.bettingMenuEnabled}
-                onClick={() =>
-                  setDraftConfig((c) => ({
-                    ...c,
-                    bettingMenuEnabled: !c.bettingMenuEnabled,
-                  }))
-                }
-                className="min-h-[44px] min-w-[52px] inline-flex items-center justify-end shrink-0"
+                disabled={savingSwitchKey === 'bettingMenuEnabled'}
+                onClick={() => void handleToggleGlobalSwitch('bettingMenuEnabled')}
+                className="min-h-[44px] min-w-[52px] inline-flex items-center justify-end shrink-0 disabled:opacity-60"
               >
                 <span
                   className={`w-12 h-7 rounded-full transition-colors p-1 flex items-center ${
@@ -399,11 +460,24 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
             <div className="flex items-center justify-between gap-3 py-1">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                  Modo aviso de manutenção
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
+                  <span>Modo aviso de manutenção</span>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      draftConfig.maintenanceMode
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {savingSwitchKey === 'maintenanceMode'
+                      ? 'Salvando...'
+                      : draftConfig.maintenanceMode
+                        ? '· Ativo no topo'
+                        : '· Desligado'}
+                  </span>
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Exibe faixa de manutenção no topo para todos os usuários.
+                  Exibe faixa fixa de manutenção no topo para todos os usuários (aplica imediatamente).
                 </div>
               </div>
               <button
@@ -411,13 +485,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 role="switch"
                 aria-label="Modo aviso de manutenção"
                 aria-checked={draftConfig.maintenanceMode}
-                onClick={() =>
-                  setDraftConfig((c) => ({
-                    ...c,
-                    maintenanceMode: !c.maintenanceMode,
-                  }))
-                }
-                className="min-h-[44px] min-w-[52px] inline-flex items-center justify-end shrink-0"
+                disabled={savingSwitchKey === 'maintenanceMode'}
+                onClick={() => void handleToggleGlobalSwitch('maintenanceMode')}
+                className="min-h-[44px] min-w-[52px] inline-flex items-center justify-end shrink-0 disabled:opacity-60"
               >
                 <span
                   className={`w-12 h-7 rounded-full transition-colors p-1 flex items-center ${
@@ -548,6 +618,22 @@ export const AdminView: React.FC<AdminViewProps> = ({
               />
             </div>
           </div>
+
+          {(configFeedback || configError) && (
+            <div className="space-y-2">
+              {configFeedback && (
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{configFeedback}</span>
+                </div>
+              )}
+              {configError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                  {configError}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
             <button

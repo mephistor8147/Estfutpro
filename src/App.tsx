@@ -2476,20 +2476,27 @@ export default function App() {
         </div>
       </header>
 
+      {/* Faixa global de aviso de manutenção no topo */}
+      {globalConfig.maintenanceMode && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-amber-500/15 dark:bg-amber-950/85 border-b border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100"
+        >
+          <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-2.5 flex items-center gap-2.5 text-xs sm:text-sm font-medium">
+            <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+            <span>
+              <strong>Modo manutenção ativo:</strong> manutenção programada em andamento. Alguns recursos podem apresentar instabilidade temporária.
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Main Content Area */}
       <main id="top" className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6">
-        {(globalConfig.maintenanceMode || globalConfig.announcementBanner.trim()) && (
-          <div className="mb-4 space-y-2">
-            {globalConfig.maintenanceMode && (
-              <div className="px-4 py-2.5 rounded-2xl border bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-medium">
-                Manutenção programada em andamento. Alguns recursos podem sofrer instabilidade temporária.
-              </div>
-            )}
-            {globalConfig.announcementBanner.trim() && (
-              <div className="px-4 py-2.5 rounded-2xl border bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200 text-xs font-medium">
-                {globalConfig.announcementBanner}
-              </div>
-            )}
+        {globalConfig.announcementBanner.trim() && (
+          <div className="mb-4 px-4 py-2.5 rounded-2xl border bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200 text-xs font-medium">
+            {globalConfig.announcementBanner}
           </div>
         )}
 

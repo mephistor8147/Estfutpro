@@ -969,11 +969,32 @@ export function subscribeAppGlobalConfig(
   );
 }
 
+const APP_CONFIG_ALLOWED_KEYS = new Set([
+  'appName',
+  'announcementBanner',
+  'maintenanceMode',
+  'bettingMenuEnabled',
+  'defaultChampionshipScope',
+  'defaultMultipleCount',
+  'defaultSearchWindow',
+  'oddsMarginPct',
+  'minTipProbabilityPct',
+  'updatedByUid',
+  'updatedByEmail',
+  'createdAt',
+  'updatedAt',
+]);
+
 export async function saveAppGlobalConfig(
   adminUser: User,
   config: AppGlobalConfig
 ): Promise<void> {
-  if (!adminUser.uid || !adminUser.email) return;
+  const adminEmail = getUserPrimaryEmail(adminUser);
+  if (!adminUser.uid || !adminEmail || !adminUser.emailVerified) {
+    throw new Error(
+      'Entre com uma conta Google verificada de administrador para salvar as configurações.'
+    );
+  }
   const path = 'appConfig/global';
   const ref = doc(db, 'appConfig', 'global');
   const rawMult = Number(config.defaultMultipleCount);
@@ -999,14 +1020,27 @@ export async function saveAppGlobalConfig(
     oddsMarginPct: clampNum(config.oddsMarginPct, 0, 20, 5),
     minTipProbabilityPct: clampNum(config.minTipProbabilityPct, 50, 90, 60),
     updatedByUid: adminUser.uid,
-    updatedByEmail: clampStr(adminUser.email, 254),
+    updatedByEmail: clampStr(adminEmail, 254),
     updatedAt: serverTimestamp(),
   };
 
   try {
     const existingSnap = await getDoc(ref);
     if (existingSnap.exists()) {
-      await updateDoc(ref, basePayload);
+      const existingData = existingSnap.data();
+      const hasLegacyOrIncompleteSchema =
+        !existingData?.createdAt ||
+        Object.keys(existingData).some((k) => !APP_CONFIG_ALLOWED_KEYS.has(k));
+
+      if (hasLegacyOrIncompleteSchema && isBootstrappedAdminEmail(adminEmail)) {
+        await deleteDoc(ref);
+        await setDoc(ref, {
+          ...basePayload,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, basePayload);
+      }
     } else {
       await setDoc(ref, {
         ...basePayload,
