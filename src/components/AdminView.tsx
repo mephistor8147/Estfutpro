@@ -552,7 +552,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
             <button
               type="button"
-              onClick={() => setDraftConfig({ ...DEFAULT_APP_GLOBAL_CONFIG })}
+              onClick={() => {
+                setDraftConfig({ ...DEFAULT_APP_GLOBAL_CONFIG });
+                setConfigError(null);
+                setConfigFeedback(
+                  'Valores padrão carregados no formulário. Clique em "Salvar configurações globais" para aplicar.'
+                );
+              }}
               className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -885,14 +891,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : slip.status === 'lost'
                                 ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-amber-600 dark:text-amber-400'
+                                : slip.status === 'cashed_out'
+                                  ? 'text-sky-700 dark:text-sky-400'
+                                  : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
                           {slip.status === 'won'
                             ? 'Ganha'
                             : slip.status === 'lost'
                               ? 'Perdida'
-                              : 'Pendente'}
+                              : slip.status === 'cashed_out'
+                                ? 'Cash-Out'
+                                : 'Pendente'}
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -907,6 +917,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         </span>
                         <span className="font-mono">
                           Odd @{slip.totalOdd.toFixed(2)} · R$ {slip.stake.toFixed(2)}
+                          {slip.status === 'cashed_out' &&
+                          typeof slip.cashedOutAmount === 'number'
+                            ? ` · Cash-Out: R$ ${slip.cashedOutAmount.toFixed(2)}`
+                            : ''}
                         </span>
                       </div>
                     </div>

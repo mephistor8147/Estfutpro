@@ -261,9 +261,7 @@ function normalizeSearchPreferences(raw: unknown): SearchPreferences {
       ? sp.window
       : DEFAULT_SEARCH_PREFERENCES.window;
   const sortByVal: MatchSortMode =
-    sp.sortBy === 'time' || sp.sortBy === 'league' || sp.sortBy === 'odds_balance'
-      ? sp.sortBy
-      : DEFAULT_SEARCH_PREFERENCES.sortBy;
+    sp.sortBy === 'league' ? 'league' : 'time';
   const favoriteLeagues = Array.isArray(sp.favoriteLeagues)
     ? Array.from(
         new Set(

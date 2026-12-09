@@ -992,7 +992,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               </div>
                             </div>
                             {isConfirmingCashOut ? (
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1086,7 +1086,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             }`}
                           >
                             <div className="min-w-0 space-y-2">
-                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                                 <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
                                   <CompetitionFlag
                                     leagueSlug={leg.leagueSlug || item.leagueSlug}

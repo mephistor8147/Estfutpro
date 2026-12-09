@@ -352,16 +352,16 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
       className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-xs mb-5 overflow-hidden"
     >
       {/* Header Row */}
-      <div className="p-4 sm:p-5 pb-3.5 sm:pb-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3.5">
+      <div className="px-4 py-3 sm:px-5 sm:py-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 sm:gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-none text-balance">
+            <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-none text-balance">
               Super dica combinada
             </h2>
           </div>
 
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
             <span>
               {tip?.scopeLabel ||
                 'Melhor margem entre gols +/-, ambas marcam, cartões e resultado'}
@@ -375,43 +375,43 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
           </p>
         </div>
 
-        {/* Interactive Mode Switcher & Refresh */}
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 shrink-0 w-full xl:w-auto">
+        {/* Interactive Mode Switcher & Compact Actions */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 shrink-0 w-full xl:w-auto">
           {(hasSameGame || hasSameGameMulti) && hasMulti && (
             <div
               role="tablist"
               aria-label="Formato da super dica combinada"
               className={`grid ${
-                hasSameGameMulti ? 'grid-cols-1 min-[420px]:grid-cols-3' : 'grid-cols-2'
-              } sm:inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 w-full sm:w-auto`}
+                hasSameGameMulti ? 'grid-cols-3' : 'grid-cols-2'
+              } sm:inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 w-full sm:w-auto`}
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={effectiveMode === 'multi'}
                 onClick={() => setViewMode('multi')}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] px-1 min-[390px]:px-2.5 py-1 rounded-lg text-[10.5px] min-[390px]:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                   effectiveMode === 'multi'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Layers className="w-3.5 h-3.5 shrink-0" />
-                <span>Multi-jogos</span>
+                <Layers className="hidden min-[380px]:inline-block w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="truncate">Multi-jogos</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={effectiveMode === 'same-game'}
                 onClick={() => setViewMode('same-game')}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] px-1 min-[390px]:px-2.5 py-1 rounded-lg text-[10.5px] min-[390px]:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                   effectiveMode === 'same-game'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Target className="w-3.5 h-3.5 shrink-0" />
-                <span>Mesmo jogo</span>
+                <Target className="hidden min-[380px]:inline-block w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="truncate">Mesmo jogo</span>
               </button>
               {hasSameGameMulti && (
                 <button
@@ -420,57 +420,60 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                   aria-selected={effectiveMode === 'same-game-multi'}
                   title="Múltipla no mesmo jogo combinada com vários jogos"
                   onClick={() => setViewMode('same-game-multi')}
-                  className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[34px] px-1 min-[390px]:px-2.5 py-1 rounded-lg text-[10.5px] min-[390px]:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                     effectiveMode === 'same-game-multi'
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-                  <span>Mesmo + Vários</span>
+                  <LayoutGrid className="hidden min-[380px]:inline-block w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                  <span className="truncate">Mesmo + Vários</span>
                 </button>
               )}
             </div>
           )}
 
-          {onCalibrateAi && tip && (hasMulti || hasSameGame) && (
+          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+            {onCalibrateAi && tip && (hasMulti || hasSameGame) && (
+              <button
+                type="button"
+                onClick={onCalibrateAi}
+                disabled={isLoading || isCalibratingAi}
+                title="Consultar tabela atual, desfalques e contexto dos campeonatos com IA para minimizar riscos"
+                className={`flex-1 sm:flex-initial min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                  tip.aiEnhanced
+                    ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/80'
+                    : 'border-emerald-700 dark:border-emerald-600 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white'
+                }`}
+              >
+                {isCalibratingAi ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Cpu className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {isCalibratingAi
+                    ? 'Calibrando IA...'
+                    : tip.aiEnhanced
+                      ? 'Recalibrar IA'
+                      : 'Calibrar com IA'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={onCalibrateAi}
+              onClick={onRefresh}
               disabled={isLoading || isCalibratingAi}
-              title="Consultar tabela atual, desfalques e contexto dos campeonatos com IA para minimizar riscos"
-              className={`w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
-                tip.aiEnhanced
-                  ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/80'
-                  : 'border-emerald-700 dark:border-emerald-600 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white'
-              }`}
+              title="Atualizar dados da Super Dica Combinada"
+              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
             >
-              {isCalibratingAi ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <Cpu className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>
-                {isCalibratingAi
-                  ? 'Calibrando IA...'
-                  : tip.aiEnhanced
-                    ? 'Recalibrar IA'
-                    : 'Calibrar com IA'}
-              </span>
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${isLoading ? 'animate-spin' : ''}`}
+              />
+              <span>Atualizar</span>
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={isLoading || isCalibratingAi}
-            className="w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 shrink-0 ${isLoading ? 'animate-spin' : ''}`}
-            />
-            <span>Atualizar</span>
-          </button>
+          </div>
         </div>
       </div>
 
@@ -729,7 +732,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
             <div className="p-4 sm:p-5 space-y-4">
               {/* Top-3 Match Selector */}
               {tip.sameGameCombos.length > 1 && (
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                   {tip.sameGameCombos.map((combo, idx) => {
                     const active = idx === safeMatchIdx;
                     return (
@@ -737,7 +740,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                         key={combo.eventId}
                         type="button"
                         onClick={() => setSelectedMatchIdx(idx)}
-                        className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                        className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                           active
                             ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
                             : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
@@ -751,7 +754,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                           logoUrl={combo.homeLogoUrl}
                           size="xs"
                         />
-                        <span>
+                        <span className="truncate max-w-[210px] sm:max-w-none">
                           {combo.homeTeam} × {combo.awayTeam}
                         </span>
                       </button>
@@ -810,7 +813,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex items-end gap-4 shrink-0 sm:text-right">
+                  <div className="w-full sm:w-auto flex items-end justify-between sm:justify-end gap-4 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/70 dark:border-slate-800 shrink-0 sm:text-right">
                     <div>
                       <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         Odds
@@ -819,7 +822,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                         {activeSameGame.fairOddEstimate.toFixed(2)}
                       </div>
                     </div>
-                    <div>
+                    <div className="text-right">
                       <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         Probabilidade
                       </div>
@@ -927,7 +930,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                         </button>
                       </div>
 
-                      <div className="flex items-end gap-3.5 shrink-0 sm:text-right">
+                      <div className="w-full sm:w-auto flex items-end justify-between sm:justify-end gap-3.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/70 dark:border-slate-800 shrink-0 sm:text-right">
                         <div>
                           <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                             Odds
@@ -936,7 +939,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                             {combo.fairOddEstimate.toFixed(2)}
                           </div>
                         </div>
-                        <div>
+                        <div className="text-right">
                           <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                             Probabilidade
                           </div>
@@ -990,23 +993,24 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
             </div>
           )}
 
-          {/* Footer Action Bar (Always-Visible Responsive Buttons) */}
-          <div className="px-4 sm:px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="grid grid-cols-1 min-[440px]:grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
+          {/* Footer Action Bar (Compact & Organized) */}
+          <div className="px-4 sm:px-5 py-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
                 {shareImagePayload && (
                   <button
                     type="button"
                     onClick={handleShareWhatsapp}
                     disabled={isGeneratingImage}
-                    className="min-[440px]:col-span-2 sm:col-span-1 w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors text-center shrink-0 disabled:opacity-60"
+                    title="Compartilhar imagem no WhatsApp"
+                    className="min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
                   >
                     {isGeneratingImage ? (
-                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                     ) : (
-                      <Share2 className="w-4 h-4 shrink-0" />
+                      <Share2 className="w-3.5 h-3.5 shrink-0" />
                     )}
-                    <span>Compartilhar imagem no WhatsApp</span>
+                    <span>Compartilhar WhatsApp</span>
                   </button>
                 )}
 
@@ -1015,7 +1019,8 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                     type="button"
                     onClick={() => onSaveToHistory(activePayload)}
                     disabled={isCurrentSaved}
-                    className={`w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border ${
+                    title={isCurrentSaved ? 'Salva no histórico' : 'Salvar no histórico'}
+                    className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border ${
                       isCurrentSaved
                         ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/80'
                         : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700'
@@ -1023,13 +1028,13 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                   >
                     {isCurrentSaved ? (
                       <>
-                        <BookmarkCheck className="w-4 h-4 shrink-0" />
-                        <span>Salva no histórico</span>
+                        <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>Salva</span>
                       </>
                     ) : (
                       <>
-                        <Bookmark className="w-4 h-4 shrink-0" />
-                        <span>Salvar no histórico</span>
+                        <Bookmark className="w-3.5 h-3.5 shrink-0" />
+                        <span>Salvar</span>
                       </>
                     )}
                   </button>
@@ -1039,10 +1044,11 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                   <button
                     type="button"
                     onClick={onOpenHistory}
-                    className="w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                    title="Acompanhar ao vivo no histórico"
+                    className="min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap shrink-0"
                   >
-                    <span>Acompanhar ao vivo</span>
-                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                    <span>Ao vivo</span>
+                    <ArrowRight className="w-3 h-3 shrink-0" />
                   </button>
                 )}
               </div>
@@ -1050,38 +1056,38 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
               <button
                 type="button"
                 onClick={onOpenTipsMenu}
-                className="w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                className="w-full sm:w-auto min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 sm:ml-auto"
               >
                 <Flame className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                <span>Abrir Dicas quentes</span>
-                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                <span>Dicas quentes</span>
+                <ArrowRight className="w-3 h-3 shrink-0" />
               </button>
             </div>
 
             {/* Inline WhatsApp Image Preview + Fallback Links */}
             {(shareFeedback || generatedPreview) && (
-              <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                <div className="flex flex-col min-[380px]:flex-row items-start min-[380px]:items-center gap-3 min-w-0 w-full">
+              <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+                <div className="flex flex-col min-[380px]:flex-row items-start min-[380px]:items-center gap-2.5 min-w-0 w-full">
                   {generatedPreview && (
                     <img
                       src={generatedPreview.dataUrl}
                       alt="Prévia da imagem da Super Dica Combinada para WhatsApp"
                       referrerPolicy="no-referrer"
-                      className="w-16 h-20 object-cover rounded-lg border border-slate-300 dark:border-slate-700 shrink-0"
+                      className="w-14 h-18 object-cover rounded-lg border border-slate-300 dark:border-slate-700 shrink-0"
                     />
                   )}
-                  <div className="min-w-0 space-y-2 flex-1">
+                  <div className="min-w-0 space-y-1.5 flex-1">
                     {shareFeedback && (
                       <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
                         {shareFeedback}
                       </p>
                     )}
-                    <div className="grid grid-cols-1 min-[420px]:grid-cols-3 sm:flex sm:flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <a
                         href={whatsappHref}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[44px] px-3.5 py-2 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                       >
                         <Share2 className="w-3.5 h-3.5 shrink-0" />
                         <span>Abrir WhatsApp</span>
@@ -1091,7 +1097,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                         <a
                           href={generatedPreview.dataUrl}
                           download={generatedPreview.fileName}
-                          className="min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                         >
                           <Download className="w-3.5 h-3.5 shrink-0" />
                           <span>Baixar PNG</span>
@@ -1101,7 +1107,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                       <button
                         type="button"
                         onClick={handleCopyWhatsappText}
-                        className="min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                       >
                         {copiedText ? (
                           <>
@@ -1126,7 +1132,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                     setShareFeedback(null);
                   }}
                   aria-label="Fechar prévia de compartilhamento"
-                  className="min-h-[44px] min-w-[44px] rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 inline-flex items-center justify-center self-end sm:self-center shrink-0"
+                  className="min-h-[36px] min-w-[36px] rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 inline-flex items-center justify-center self-end sm:self-center shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>

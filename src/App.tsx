@@ -125,6 +125,7 @@ const STORAGE_HISTORY_KEY = 'campostats_history_v1';
 const STORAGE_MULTIPLE_HISTORY_KEY = 'campostats_multiple_history_v1';
 const STORAGE_THEME_KEY = 'campostats_theme_v1';
 const STORAGE_TIP_FEEDBACK_KEY = 'campostats_tip_feedback_v1';
+const STORAGE_NOTIFIED_SUPER_TIP_KEY = 'campostats_notified_super_tip_v1';
 
 const DEFAULT_COMPETITION_WEIGHTS: CompetitionVariableWeights = {
   recentFormWeight: 0.35,
@@ -348,6 +349,8 @@ export default function App() {
           searchPreferences: {
             ...DEFAULT_SETTINGS.searchPreferences,
             ...parsed.searchPreferences,
+            sortBy:
+              parsed.searchPreferences?.sortBy === 'league' ? 'league' : 'time',
             favoriteLeagues: Array.isArray(parsed.searchPreferences?.favoriteLeagues)
               ? parsed.searchPreferences.favoriteLeagues
               : [],
@@ -428,6 +431,7 @@ export default function App() {
   const migratedUidRef = useRef<string | null>(null);
   const skipCloudPrefWriteRef = useRef(false);
   const modulesDetailsRef = useRef<HTMLDivElement | null>(null);
+  const hasUserChangedMultipleCountRef = useRef(false);
   const hasStoredSettingsRef = useRef<boolean>(
     (() => {
       try {
@@ -468,6 +472,9 @@ export default function App() {
   useEffect(() => {
     const unsubGlobal = subscribeAppGlobalConfig((cfg) => {
       setGlobalConfig(cfg);
+      if (!hasUserChangedMultipleCountRef.current) {
+        setSelectedMultipleCount(cfg.defaultMultipleCount);
+      }
       if (!hasStoredSettingsRef.current && !authUserRef.current) {
         setSettings((prev) => ({
           ...prev,
@@ -526,8 +533,20 @@ export default function App() {
       setActiveTab('profile');
     } else if ((!authUser || isAdmin) && activeTab === 'profile') {
       setActiveTab(isAdmin ? 'admin' : 'analyzer');
+    } else if (
+      activeTab === 'betting' &&
+      !globalConfig.bettingMenuEnabled &&
+      !isAdmin
+    ) {
+      setActiveTab('analyzer');
     }
-  }, [authUser, adminCheckDoneForUid, isAdmin, activeTab]);
+  }, [
+    authUser,
+    adminCheckDoneForUid,
+    isAdmin,
+    activeTab,
+    globalConfig.bettingMenuEnabled,
+  ]);
 
   useEffect(() => {
     if (!isAuthReady || !authUser || !authUser.emailVerified) {
@@ -1148,7 +1167,31 @@ export default function App() {
           json.error || 'Sem confrontos qualificados para a Super Dica Combinada.'
         );
       }
-      setSuperCombinedTip(json as SuperCombinedTip);
+      const loadedTip = json as SuperCombinedTip;
+      setSuperCombinedTip(loadedTip);
+
+      if (settingsRef.current.notifications.notifyDailySuperTip) {
+        const legsCount =
+          loadedTip.multiMatchLegs.length + loadedTip.sameGameCombos.length;
+        const tipNotifKey = `${loadedTip.updatedAt.slice(0, 10)}|${loadedTip.scopeLabel}|${loadedTip.multiMatchLegs.length}|${loadedTip.sameGameCombos.length}`;
+        let alreadyNotified = false;
+        try {
+          alreadyNotified =
+            localStorage.getItem(STORAGE_NOTIFIED_SUPER_TIP_KEY) === tipNotifKey;
+          if (!alreadyNotified || forceRefresh) {
+            localStorage.setItem(STORAGE_NOTIFIED_SUPER_TIP_KEY, tipNotifKey);
+          }
+        } catch {
+          // Ignore storage issues
+        }
+        if ((!alreadyNotified || forceRefresh) && legsCount > 0) {
+          pushNotification({
+            title: 'Super Dica Combinada do dia',
+            message: `${loadedTip.scopeLabel}: ${loadedTip.multiMatchLegs.length} jogos na múltipla + ${loadedTip.sameGameCombos.length} combos no mesmo jogo.`,
+            category: 'tip',
+          });
+        }
+      }
     } catch (err: any) {
       setSuperTipError(
         err?.message || 'Não foi possível carregar a Super Dica Combinada no momento.'
@@ -1156,7 +1199,7 @@ export default function App() {
     } finally {
       setIsLoadingSuperTip(false);
     }
-  }, []);
+  }, [pushNotification]);
 
   const calibrateSuperTipWithAi = useCallback(
     async (forceRefresh = false) => {
@@ -2301,14 +2344,14 @@ export default function App() {
 
       {/* Compact Sticky Header (Mobile 52px / Desktop 3-Zone Top Bar) */}
       <header className="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-13 lg:h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6">
+        <div className="max-w-7xl mx-auto px-3 sm:px-5 lg:px-8 h-13 lg:h-16 flex items-center justify-between gap-2 sm:gap-3 lg:gap-4">
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               selectTab('analyzer');
             }}
-            className="font-display text-lg sm:text-xl lg:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 truncate max-w-[122px] min-[380px]:max-w-[155px] sm:max-w-[220px]"
+            className="font-display text-lg sm:text-xl lg:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 truncate max-w-[130px] min-[380px]:max-w-[165px] sm:max-w-[220px]"
           >
             {globalConfig.appName || 'CampoStats'}
           </a>
@@ -2316,7 +2359,7 @@ export default function App() {
           {/* Desktop Navigation (3-zone contract) */}
           <nav
             aria-label="Navegação principal"
-            className="hidden lg:flex items-center gap-3.5 xl:gap-6 text-xs xl:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0 overflow-x-auto no-scrollbar"
+            className="hidden lg:flex items-center gap-2.5 xl:gap-5 text-xs xl:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0 overflow-x-auto no-scrollbar"
           >
             {navItems.map((item) => {
               const active = activeTab === item.id;
@@ -2420,18 +2463,17 @@ export default function App() {
       {/* Main Content Area */}
       <main id="top" className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6">
         {(globalConfig.maintenanceMode || globalConfig.announcementBanner.trim()) && (
-          <div
-            className={`mb-4 px-4 py-2.5 rounded-2xl border text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
-              globalConfig.maintenanceMode
-                ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                : 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200'
-            }`}
-          >
-            <span>
-              {globalConfig.maintenanceMode
-                ? 'Manutenção programada em andamento. Alguns recursos podem sofrer instabilidade temporária.'
-                : globalConfig.announcementBanner}
-            </span>
+          <div className="mb-4 space-y-2">
+            {globalConfig.maintenanceMode && (
+              <div className="px-4 py-2.5 rounded-2xl border bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-medium">
+                Manutenção programada em andamento. Alguns recursos podem sofrer instabilidade temporária.
+              </div>
+            )}
+            {globalConfig.announcementBanner.trim() && (
+              <div className="px-4 py-2.5 rounded-2xl border bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200 text-xs font-medium">
+                {globalConfig.announcementBanner}
+              </div>
+            )}
           </div>
         )}
 
@@ -2539,7 +2581,10 @@ export default function App() {
               onApplyCompetitionFeedback={handleApplyCompetitionFeedback}
               onResetCompetitionFeedback={handleResetCompetitionFeedback}
               onChangeLeague={handleChangeMultipleLeague}
-              onChangeCount={(cnt) => setSelectedMultipleCount(cnt)}
+              onChangeCount={(cnt) => {
+                hasUserChangedMultipleCountRef.current = true;
+                setSelectedMultipleCount(cnt);
+              }}
               onChangeDayFilter={handleChangeMultipleDayFilter}
               onToggleAiTips={handleToggleAiTips}
               onRecalibrateAi={() => {
@@ -3130,7 +3175,7 @@ export default function App() {
       >
         {/* Phones (< md): Fits all primary destinations + Mais sheet with zero horizontal cutoff */}
         <div
-          className={`md:hidden grid items-center min-h-[56px] px-1 ${
+          className={`md:hidden grid items-center min-h-[56px] px-0.5 ${
             mobilePrimaryItems.length === 5 ? 'grid-cols-6' : 'grid-cols-5'
           }`}
         >
@@ -3142,14 +3187,14 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => selectTab(item.id)}
-                className={`min-h-[52px] px-1 py-1.5 flex flex-col items-center justify-center transition-colors ${
+                className={`min-h-[52px] px-0.5 py-1.5 flex flex-col items-center justify-center transition-colors min-w-0 ${
                   active
                     ? 'text-emerald-700 dark:text-emerald-400'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 <Icon className={`w-5 h-5 shrink-0 ${active ? 'stroke-[2.25]' : 'stroke-[1.75]'}`} />
-                <span className="text-[10px] font-medium tracking-tight mt-0.5 whitespace-nowrap truncate max-w-full">
+                <span className="text-[9.5px] min-[390px]:text-[10px] font-medium tracking-tight mt-0.5 whitespace-nowrap truncate max-w-full">
                   {item.mobileLabel ?? item.label}
                 </span>
               </button>
@@ -3160,7 +3205,7 @@ export default function App() {
             type="button"
             onClick={() => setIsMobileMoreOpen(true)}
             aria-expanded={isMobileMoreOpen}
-            className={`min-h-[52px] px-1 py-1.5 flex flex-col items-center justify-center transition-colors ${
+            className={`min-h-[52px] px-0.5 py-1.5 flex flex-col items-center justify-center transition-colors min-w-0 ${
               isSecondaryActive || isMobileMoreOpen
                 ? 'text-emerald-700 dark:text-emerald-400'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
@@ -3171,7 +3216,7 @@ export default function App() {
                 isSecondaryActive || isMobileMoreOpen ? 'stroke-[2.25]' : 'stroke-[1.75]'
               }`}
             />
-            <span className="text-[10px] font-medium tracking-tight mt-0.5 whitespace-nowrap">
+            <span className="text-[9.5px] min-[390px]:text-[10px] font-medium tracking-tight mt-0.5 whitespace-nowrap">
               Mais
             </span>
           </button>

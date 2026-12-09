@@ -77,6 +77,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenProfile,
 }) => {
   const [browserPerm, setBrowserPerm] = useState(getBrowserNotificationPermission);
+  const [browserPermNotice, setBrowserPermNotice] = useState<string | null>(null);
 
   const toggleModule = (key: keyof ActiveModulesConfig) => {
     onUpdateSettings({
@@ -128,13 +129,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleToggleBrowserPush = async () => {
+    setBrowserPermNotice(null);
     const nextVal = !settings.notifications.browserPush;
-    if (nextVal && browserPerm !== 'granted' && browserPerm !== 'unsupported') {
-      const perm = await requestBrowserNotificationPermission();
-      setBrowserPerm(perm);
-      if (perm === 'denied') {
+    if (nextVal) {
+      if (browserPerm === 'unsupported') {
+        setBrowserPermNotice(
+          'Este navegador ou contexto incorporado não oferece suporte a notificações nativas.'
+        );
         updateNotifications({ browserPush: false });
         return;
+      }
+      if (browserPerm !== 'granted') {
+        const perm = await requestBrowserNotificationPermission();
+        setBrowserPerm(perm);
+        if (perm === 'denied') {
+          setBrowserPermNotice(
+            'Permissão bloqueada pelo navegador. Libere as notificações nas configurações do site para ativar.'
+          );
+          updateNotifications({ browserPush: false });
+          return;
+        }
       }
     }
     updateNotifications({ browserPush: nextVal });
@@ -453,12 +467,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
               Ordenação padrão dos confrontos
             </label>
-            <div className="grid grid-cols-1 min-[360px]:grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {(
                 [
                   { id: 'time', label: 'Horário' },
                   { id: 'league', label: 'Campeonato' },
-                  { id: 'odds_balance', label: 'Equilíbrio' },
                 ] as { id: MatchSortMode; label: string }[]
               ).map((opt) => {
                 const active = settings.searchPreferences.sortBy === opt.id;
@@ -686,30 +699,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ))}
         </div>
 
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-            Antecedência para lembrete de início de jogo
-          </label>
-          <div className="grid grid-cols-2 min-[380px]:grid-cols-4 gap-2 w-full sm:max-w-md">
-            {([0, 15, 30, 60] as const).map((mins) => {
-              const active = settings.notifications.notifyKickoffMinutes === mins;
-              return (
-                <button
-                  key={mins}
-                  type="button"
-                  onClick={() => updateNotifications({ notifyKickoffMinutes: mins })}
-                  className={`min-h-[44px] px-2 py-1.5 rounded-xl border text-xs font-semibold transition-colors ${
-                    active
-                      ? 'bg-emerald-50/80 dark:bg-emerald-950/50 border-emerald-600 dark:border-emerald-500 text-emerald-900 dark:text-emerald-200'
-                      : 'bg-slate-50 dark:bg-slate-950/50 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  {mins === 0 ? 'Desligado' : `${mins} min`}
-                </button>
-              );
-            })}
+        {!settings.notifications.enabled && (
+          <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200">
+            Alertas automáticos pausados: ative &ldquo;Alertas internos do aplicativo&rdquo; para receber notificações de gols, bilhetes e Super Dica Combinada.
           </div>
-        </div>
+        )}
+
+        {browserPermNotice && (
+          <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200">
+            {browserPermNotice}
+          </div>
+        )}
       </section>
 
       {/* 2. Módulos */}

@@ -120,6 +120,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
     settings.activeModules.lastFive ? 1 : 0,
     settings.activeModules.headToHead ? 1 : 0,
     settings.activeModules.standings ? 1 : 0,
+    settings.activeModules.poisson ? 1 : 0,
     settings.activeModules.contextFactors ? 1 : 0,
   ].join('|');
 
@@ -192,107 +193,115 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
               </div>
             </div>
 
-            <div className="overflow-x-auto -mx-1 px-1">
-              <table className="w-full border-collapse text-center font-mono text-[11px] sm:text-xs tabular-nums">
-                <thead>
-                  <tr>
-                    <th className="p-1.5 sm:p-2 text-[10px] sm:text-[11px] font-medium text-slate-400 dark:text-slate-500 text-left whitespace-nowrap">
-                      {data.homeTeam.shortCode} \ {data.awayTeam.shortCode}
-                    </th>
-                    {[0, 1, 2, 3, 4].map((awayG) => (
-                      <th key={awayG} className="p-1.5 sm:p-2 font-semibold text-blue-700 dark:text-blue-400">
-                        {awayG}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {[0, 1, 2, 3, 4].map((homeG) => (
-                    <tr key={homeG} className="border-t border-slate-100 dark:border-slate-800">
-                      <th className="p-1.5 sm:p-2 font-semibold text-emerald-700 dark:text-emerald-400 text-left">
-                        {homeG}
-                      </th>
-                      {[0, 1, 2, 3, 4].map((awayG) => {
-                        const prob = model.matrix[homeG]?.[awayG] ?? 0;
-                        const isBest =
-                          model.mostLikelyScore.homeGoals === homeG &&
-                          model.mostLikelyScore.awayGoals === awayG;
-                        const cellBg = isBest
-                          ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
-                          : homeG > awayG
-                            ? prob >= 7
-                              ? 'bg-emerald-100/80 dark:bg-emerald-900/50 text-emerald-900 dark:text-emerald-200'
-                              : 'bg-emerald-50/40 dark:bg-emerald-950/30 text-slate-700 dark:text-slate-300'
-                            : homeG === awayG
-                              ? prob >= 7
-                                ? 'bg-amber-100/80 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200'
-                                : 'bg-amber-50/40 dark:bg-amber-950/30 text-slate-700 dark:text-slate-300'
-                              : prob >= 7
-                                ? 'bg-blue-100/80 dark:bg-blue-900/50 text-blue-900 dark:text-blue-200'
-                                : 'bg-blue-50/40 dark:bg-blue-950/30 text-slate-700 dark:text-slate-300';
+            {settings.activeModules.poisson ? (
+              <>
+                <div className="overflow-x-auto -mx-1 px-1">
+                  <table className="w-full border-collapse text-center font-mono text-[11px] sm:text-xs tabular-nums">
+                    <thead>
+                      <tr>
+                        <th className="p-1.5 sm:p-2 text-[10px] sm:text-[11px] font-medium text-slate-400 dark:text-slate-500 text-left whitespace-nowrap">
+                          {data.homeTeam.shortCode} \ {data.awayTeam.shortCode}
+                        </th>
+                        {[0, 1, 2, 3, 4].map((awayG) => (
+                          <th key={awayG} className="p-1.5 sm:p-2 font-semibold text-blue-700 dark:text-blue-400">
+                            {awayG}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[0, 1, 2, 3, 4].map((homeG) => (
+                        <tr key={homeG} className="border-t border-slate-100 dark:border-slate-800">
+                          <th className="p-1.5 sm:p-2 font-semibold text-emerald-700 dark:text-emerald-400 text-left">
+                            {homeG}
+                          </th>
+                          {[0, 1, 2, 3, 4].map((awayG) => {
+                            const prob = model.matrix[homeG]?.[awayG] ?? 0;
+                            const isBest =
+                              model.mostLikelyScore.homeGoals === homeG &&
+                              model.mostLikelyScore.awayGoals === awayG;
+                            const cellBg = isBest
+                              ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
+                              : homeG > awayG
+                                ? prob >= 7
+                                  ? 'bg-emerald-100/80 dark:bg-emerald-900/50 text-emerald-900 dark:text-emerald-200'
+                                  : 'bg-emerald-50/40 dark:bg-emerald-950/30 text-slate-700 dark:text-slate-300'
+                                : homeG === awayG
+                                  ? prob >= 7
+                                    ? 'bg-amber-100/80 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200'
+                                    : 'bg-amber-50/40 dark:bg-amber-950/30 text-slate-700 dark:text-slate-300'
+                                  : prob >= 7
+                                    ? 'bg-blue-100/80 dark:bg-blue-900/50 text-blue-900 dark:text-blue-200'
+                                    : 'bg-blue-50/40 dark:bg-blue-950/30 text-slate-700 dark:text-slate-300';
 
-                        return (
-                          <td key={awayG} className="p-0.5 sm:p-1">
-                            <motion.div
-                              animate={{
-                                scale: isBest ? 1.03 : 1,
-                              }}
-                              transition={{
-                                duration: 0.28,
-                                ease: [0.22, 1, 0.36, 1],
-                              }}
-                              className={`relative rounded-lg py-1.5 sm:py-2 px-1 sm:px-1.5 transition-colors duration-300 ${cellBg}`}
-                              title={`${homeG} x ${awayG}: ${prob}%`}
-                            >
-                              {isBest && (
-                                <motion.span
-                                  layoutId="poisson-best-score-ring"
-                                  transition={{
-                                    type: 'spring',
-                                    stiffness: 380,
-                                    damping: 32,
+                            return (
+                              <td key={awayG} className="p-0.5 sm:p-1">
+                                <motion.div
+                                  animate={{
+                                    scale: isBest ? 1.03 : 1,
                                   }}
-                                  className="pointer-events-none absolute inset-0 rounded-lg ring-2 ring-emerald-500/80 dark:ring-emerald-400/80"
-                                />
-                              )}
-                              <AnimatedMetricValue value={prob} decimals={1} suffix="%" />
-                            </motion.div>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                                  transition={{
+                                    duration: 0.28,
+                                    ease: [0.22, 1, 0.36, 1],
+                                  }}
+                                  className={`relative rounded-lg py-1.5 sm:py-2 px-1 sm:px-1.5 transition-colors duration-300 ${cellBg}`}
+                                  title={`${homeG} x ${awayG}: ${prob}%`}
+                                >
+                                  {isBest && (
+                                    <motion.span
+                                      layoutId="poisson-best-score-ring"
+                                      transition={{
+                                        type: 'spring',
+                                        stiffness: 380,
+                                        damping: 32,
+                                      }}
+                                      className="pointer-events-none absolute inset-0 rounded-lg ring-2 ring-emerald-500/80 dark:ring-emerald-400/80"
+                                    />
+                                  )}
+                                  <AnimatedMetricValue value={prob} decimals={1} suffix="%" />
+                                </motion.div>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
 
-            {/* Top 6 placares */}
-            <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
-              <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2.5">
-                Placares com maior probabilidade
-              </h4>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {model.topScorelines.map((item) => (
-                  <motion.div
-                    layout
-                    key={`${item.homeGoals}-${item.awayGoals}`}
-                    transition={{
-                      type: 'spring',
-                      stiffness: 360,
-                      damping: 30,
-                    }}
-                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-xs transition-colors duration-300"
-                  >
-                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                      {item.homeGoals} x {item.awayGoals}
-                    </span>
-                    <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-                      <AnimatedMetricValue value={item.probability} decimals={1} suffix="%" />
-                    </span>
-                  </motion.div>
-                ))}
+                {/* Top 6 placares */}
+                <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
+                  <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2.5">
+                    Placares com maior probabilidade
+                  </h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {model.topScorelines.map((item) => (
+                      <motion.div
+                        layout
+                        key={`${item.homeGoals}-${item.awayGoals}`}
+                        transition={{
+                          type: 'spring',
+                          stiffness: 360,
+                          damping: 30,
+                        }}
+                        className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-xs transition-colors duration-300"
+                      >
+                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                          {item.homeGoals} x {item.awayGoals}
+                        </span>
+                        <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+                          <AnimatedMetricValue value={item.probability} decimals={1} suffix="%" />
+                        </span>
+                      </motion.div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-4 text-xs text-slate-600 dark:text-slate-300">
+                A matriz completa de placares exatos por Poisson está desativada no menu <strong>Ajustes</strong>. Ative &ldquo;Cálculo de probabilidades por Poisson&rdquo; para exibir a grade de placares prováveis.
               </div>
-            </div>
+            )}
           </motion.section>
 
           {/* Visual Performance Comparator (5-Attribute Radar Chart) */}

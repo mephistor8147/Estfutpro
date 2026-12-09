@@ -1154,7 +1154,13 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
   );
 
   return (
-    <div className="space-y-4">
+    <div
+      className={`space-y-4 ${
+        (slipItems.length > 0 || pendingSlips.length > 0) && !isMobileSlipOpen
+          ? 'pb-20 lg:pb-0'
+          : ''
+      }`}
+    >
       {/* Cabeçalho e Filtros */}
       <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1226,7 +1232,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                 key={st.id}
                 type="button"
                 onClick={() => setStatusFilter(st.id)}
-                className={`min-h-[36px] px-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                className={`min-h-[36px] px-1 rounded-lg text-[10.5px] sm:text-[11px] font-semibold transition-colors whitespace-nowrap truncate tabular-nums ${
                   statusFilter === st.id
                     ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-300'
@@ -1268,7 +1274,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
       {/* Live In-Play Spotlight Carousel */}
       {liveCount > 0 && statusFilter !== 'pre' && (
         <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Radio className="w-4 h-4 text-rose-600 dark:text-rose-400" />
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
@@ -1334,7 +1340,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
               return (
                 <div
                   key={`live-strip-${lm.eventId}`}
-                  className="min-w-[270px] sm:min-w-[295px] snap-start rounded-xl border border-rose-200/80 dark:border-rose-900/60 bg-slate-50/70 dark:bg-slate-950/70 p-3 space-y-2.5 shrink-0"
+                  className="min-w-[255px] max-w-[82vw] sm:min-w-[295px] sm:max-w-none snap-start rounded-xl border border-rose-200/80 dark:border-rose-900/60 bg-slate-50/70 dark:bg-slate-950/70 p-3 space-y-2.5 shrink-0"
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="text-slate-500 dark:text-slate-400 truncate font-medium">
@@ -1497,13 +1503,13 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
 
               const gridClass =
                 activeCategory === 'principais'
-                  ? 'grid grid-cols-6 sm:grid-cols-5 gap-2'
+                  ? 'grid grid-cols-6 sm:grid-cols-5 gap-1.5 sm:gap-2'
                   : activeCategory === 'double_chance' ||
                       activeCategory === 'live_next_goal'
-                    ? 'grid grid-cols-1 sm:grid-cols-3 gap-2'
+                    ? 'grid grid-cols-1 min-[420px]:grid-cols-3 gap-1.5 sm:gap-2'
                     : activeCategory === 'btts'
-                      ? 'grid grid-cols-2 gap-2'
-                      : 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2';
+                      ? 'grid grid-cols-2 gap-1.5 sm:gap-2'
+                      : 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2';
 
               return (
                 <article
@@ -1608,7 +1614,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                               </div>
                             )}
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 w-full sm:w-auto shrink-0">
                           <button
                             type="button"
                             onClick={() => openOrToggleSgpMode(match)}
@@ -1797,7 +1803,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                                   opt.prob
                                 )
                               }
-                              className={`${spanClass} min-h-[48px] px-2 sm:px-2.5 py-1.5 rounded-xl border text-left transition-colors flex flex-col justify-between disabled:opacity-45 disabled:cursor-not-allowed ${
+                              className={`${spanClass} min-h-[48px] px-1.5 sm:px-2.5 py-1.5 rounded-xl border text-left transition-colors flex flex-col justify-between disabled:opacity-45 disabled:cursor-not-allowed ${
                                 isActive
                                   ? 'bg-emerald-700 dark:bg-emerald-600 border-emerald-700 dark:border-emerald-500 text-white'
                                   : settledState === 'won'
@@ -1819,7 +1825,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                                 {opt.short}
                               </span>
                               <div className="flex items-baseline justify-between gap-1 mt-0.5 w-full">
-                                <span className="font-mono text-sm font-bold tabular-nums inline-flex items-center gap-0.5">
+                                <span className="font-mono text-xs sm:text-sm font-bold tabular-nums inline-flex items-center gap-0.5">
                                   {settledState === 'won' ? (
                                     <span className="inline-flex items-center gap-0.5 text-xs">
                                       <Check className="w-3.5 h-3.5" /> Ganho
@@ -2038,7 +2044,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
             if (e.target === e.currentTarget) setIsMobileSlipOpen(false);
           }}
         >
-          <div className="w-full max-h-[86vh] bg-white dark:bg-slate-900 rounded-t-3xl border-t border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+          <div className="w-full max-h-[88dvh] bg-white dark:bg-slate-900 rounded-t-3xl border-t border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
             <div className="pt-2.5 pb-1 flex justify-center shrink-0">
               <span className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
             </div>
