@@ -806,13 +806,12 @@ export async function deleteUserMultiple(
 export async function migrateLocalDataToFirestore(
   uid: string,
   localData: {
-    history: PredictionHistoryItem[];
-    multipleHistory: MultipleHistoryItem[];
     settings: AppSettings;
     theme: 'light' | 'dark';
   }
 ): Promise<void> {
-  // 1. Ensure preferences document exists (do not overwrite existing cloud prefs)
+  // Ensure preferences document exists (do not overwrite existing cloud prefs,
+  // and never copy un-scoped local history into a user's isolated cloud account).
   const prefRef = doc(db, 'users', uid, 'settings', 'preferences');
   try {
     const prefSnap = await getDoc(prefRef);
@@ -825,51 +824,6 @@ export async function migrateLocalDataToFirestore(
       OperationType.GET,
       `users/${uid}/settings/preferences`
     );
-  }
-
-  // 2. Migrate any locally saved 1X2 analyses missing from cloud
-  if (localData.history.length > 0) {
-    const analysesPath = `users/${uid}/analyses`;
-    try {
-      const existingSnap = await getDocs(
-        query(collection(db, 'users', uid, 'analyses'), where('ownerId', '==', uid))
-      );
-      const existingIds = new Set(existingSnap.docs.map((d) => d.id));
-      for (const item of localData.history) {
-        const docId = sanitizeDocId(item.id);
-        if (!existingIds.has(docId)) {
-          await createUserAnalysis(uid, item);
-        }
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, analysesPath);
-    }
-  }
-
-  // 3. Migrate any locally saved multiples / slips missing from cloud
-  if (localData.multipleHistory.length > 0) {
-    const multiplesPath = `users/${uid}/multiples`;
-    try {
-      const existingSnap = await getDocs(
-        query(
-          collection(db, 'users', uid, 'multiples'),
-          where('ownerId', '==', uid)
-        )
-      );
-      const existingIds = new Set(existingSnap.docs.map((d) => d.id));
-      const existingSigs = new Set(
-        existingSnap.docs.map((d) => String(d.data().tipSignature || ''))
-      );
-      for (const item of localData.multipleHistory) {
-        if (!Array.isArray(item.legs) || item.legs.length === 0) continue;
-        const docId = sanitizeDocId(item.id);
-        if (!existingIds.has(docId) && !existingSigs.has(item.tipSignature)) {
-          await createUserMultiple(uid, item);
-        }
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, multiplesPath);
-    }
   }
 }
 

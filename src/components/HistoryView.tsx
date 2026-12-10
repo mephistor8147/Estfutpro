@@ -555,27 +555,51 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     );
   };
 
-  return (
-    <div className="space-y-4">
-      {!authUser && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Cloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Conecte sua conta Google para salvar todo o histórico no banco de dados na nuvem e acessar em qualquer dispositivo.
+  if (!authUser || !authUser.emailVerified) {
+    return (
+      <div className="max-w-lg mx-auto py-8">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 text-center space-y-4 shadow-xs">
+          <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+              Histórico exclusivo por usuário
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+              Conecte sua conta Google para gravar e acompanhar suas análises 1X2, múltiplas e bilhetes salvos de forma individual.
             </p>
           </div>
           <button
             type="button"
             onClick={onSignInGoogle}
             disabled={isSigningIn}
-            className="w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
           >
-            <LogIn className="w-3.5 h-3.5 shrink-0" />
+            <LogIn className="w-4 h-4 shrink-0" />
             <span>{isSigningIn ? 'Conectando...' : 'Conectar com Google'}</span>
           </button>
         </div>
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+        <div className="flex items-center gap-2 min-w-0">
+          <Cloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+          <span className="truncate">
+            Histórico salvo na conta{' '}
+            <strong className="text-slate-900 dark:text-slate-100">
+              {authUser.email || authUser.displayName || 'Google'}
+            </strong>
+          </span>
+        </div>
+        <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold whitespace-nowrap">
+          Sincronização individual ativa
+        </span>
+      </div>
 
       {/* Sub-navigation Switcher + Primary Import CTA */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">

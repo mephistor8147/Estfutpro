@@ -68,6 +68,7 @@ interface BettingMenuViewProps {
   oddsMarginPct: number;
   minTipProbabilityPct: number;
   pendingSlips: MultipleHistoryItem[];
+  canUseHistory?: boolean;
   onRefresh: () => void;
   onAnalyzeMatch: (match: DailyBetOddsMatch) => void;
   onSaveBetSlip: (payload: {
@@ -78,7 +79,7 @@ interface BettingMenuViewProps {
     totalOdd: number;
     potentialReturn: number;
     combinedProbabilityPct: number;
-  }) => void;
+  }) => boolean | void;
   onCashOutSlip: (itemId: string, cashOutAmount: number) => void;
 }
 
@@ -155,6 +156,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
   oddsMarginPct,
   minTipProbabilityPct,
   pendingSlips,
+  canUseHistory = false,
   onRefresh,
   onAnalyzeMatch,
   onSaveBetSlip,
@@ -532,7 +534,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
         ? `Criar Aposta · ${slipItems[0].match.homeShortCode} × ${slipItems[0].match.awayShortCode} (${slipItems[0].match.competition})`
         : undefined;
 
-    onSaveBetSlip({
+    const didSave = onSaveBetSlip({
       selections: flattenedSelections,
       betType: resolvedSlipType,
       sgpMatchTitle,
@@ -541,6 +543,9 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
       potentialReturn,
       combinedProbabilityPct,
     });
+    if (didSave === false) {
+      return;
+    }
     setSlipItems([]);
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 4000);
@@ -984,10 +989,14 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
       ) : pendingSlips.length === 0 ? (
         <div className="py-6 text-center space-y-1.5">
           <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-            Nenhuma aposta pendente no momento.
+            {canUseHistory
+              ? 'Nenhuma aposta pendente no momento.'
+              : 'Entre com sua conta Google para salvar apostas e acessar seu histórico.'}
           </p>
           <p className="text-[11px] text-slate-400 dark:text-slate-500">
-            Confirme um bilhete para acompanhar o valor de Cash-Out antecipado em tempo real.
+            {canUseHistory
+              ? 'Confirme um bilhete para acompanhar o valor de Cash-Out antecipado em tempo real.'
+              : 'Cada conta possui seu próprio registro individual de bilhetes e Cash-Out.'}
           </p>
         </div>
       ) : (

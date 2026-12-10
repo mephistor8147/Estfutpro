@@ -51,6 +51,7 @@ interface SuperCombinedTipCardProps {
   savedSignatures: Set<string>;
   isCalibratingAi?: boolean;
   aiError?: string | null;
+  canUseHistory?: boolean;
   onCalibrateAi?: () => void;
   onRefresh: () => void;
   onOpenTipsMenu: () => void;
@@ -66,6 +67,7 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
   savedSignatures,
   isCalibratingAi = false,
   aiError = null,
+  canUseHistory = false,
   onCalibrateAi,
   onRefresh,
   onOpenTipsMenu,
@@ -1018,15 +1020,21 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                   <button
                     type="button"
                     onClick={() => onSaveToHistory(activePayload)}
-                    disabled={isCurrentSaved}
-                    title={isCurrentSaved ? 'Salva no histórico' : 'Salvar no histórico'}
+                    disabled={canUseHistory && isCurrentSaved}
+                    title={
+                      !canUseHistory
+                        ? 'Entre com sua conta Google para salvar no histórico'
+                        : isCurrentSaved
+                          ? 'Salva no histórico'
+                          : 'Salvar no histórico'
+                    }
                     className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border ${
-                      isCurrentSaved
+                      canUseHistory && isCurrentSaved
                         ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/80'
                         : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700'
                     }`}
                   >
-                    {isCurrentSaved ? (
+                    {canUseHistory && isCurrentSaved ? (
                       <>
                         <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
                         <span>Salva</span>
@@ -1034,13 +1042,13 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                     ) : (
                       <>
                         <Bookmark className="w-3.5 h-3.5 shrink-0" />
-                        <span>Salvar</span>
+                        <span>{canUseHistory ? 'Salvar' : 'Entrar p/ salvar'}</span>
                       </>
                     )}
                   </button>
                 )}
 
-                {isCurrentSaved && (
+                {canUseHistory && isCurrentSaved && (
                   <button
                     type="button"
                     onClick={onOpenHistory}

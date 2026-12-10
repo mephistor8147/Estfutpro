@@ -76,6 +76,7 @@ interface SerieAMultipleCardProps {
   onToggleAiTips: () => void;
   onRecalibrateAi: () => void;
   onRefresh: () => void;
+  canUseHistory?: boolean;
   onSelectLeg: (leg: SerieAMultipleLeg) => void;
   onSaveToHistory: (payload: SaveMultiplePayload) => void;
   onOpenMultipleHistory: () => void;
@@ -168,6 +169,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   onToggleAiTips,
   onRecalibrateAi,
   onRefresh,
+  canUseHistory = false,
   onSelectLeg,
   onSaveToHistory,
   onOpenMultipleHistory,
@@ -448,7 +450,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
               </h2>
             </div>
 
-            {multipleHistorySummary.total > 0 && (
+            {canUseHistory && multipleHistorySummary.total > 0 && (
               <button
                 type="button"
                 onClick={onOpenMultipleHistory}
@@ -1322,19 +1324,21 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
               <button
                 type="button"
                 onClick={handleSaveTip}
-                disabled={isSavedInHistory}
+                disabled={canUseHistory && isSavedInHistory}
                 title={
-                  isSavedInHistory
-                    ? 'Dica salva no histórico de acertos e perdas'
-                    : 'Salvar dica para acompanhar acertos e perdas'
+                  !canUseHistory
+                    ? 'Entre com sua conta Google para salvar no histórico'
+                    : isSavedInHistory
+                      ? 'Dica salva no histórico de acertos e perdas'
+                      : 'Salvar dica para acompanhar acertos e perdas'
                 }
                 className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                  isSavedInHistory
+                  canUseHistory && isSavedInHistory
                     ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
                     : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
                 }`}
               >
-                {isSavedInHistory ? (
+                {canUseHistory && isSavedInHistory ? (
                   <>
                     <BookmarkCheck className="w-4 h-4 shrink-0" />
                     <span className="truncate">Salva no histórico</span>
@@ -1342,7 +1346,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                 ) : (
                   <>
                     <Bookmark className="w-4 h-4 shrink-0" />
-                    <span>Salvar dica</span>
+                    <span>{canUseHistory ? 'Salvar dica' : 'Entrar para salvar'}</span>
                   </>
                 )}
               </button>
@@ -1455,14 +1459,16 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
               As odds vêm preenchidas com a odd justa do modelo Poisson (1 / probabilidade) e podem ser editadas conforme sua casa de apostas.
             </span>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={onOpenMultipleHistory}
-                className="min-h-[36px] font-semibold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-400 inline-flex items-center gap-1"
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Ver histórico de acertos e perdas</span>
-              </button>
+              {canUseHistory && (
+                <button
+                  type="button"
+                  onClick={onOpenMultipleHistory}
+                  className="min-h-[36px] font-semibold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-400 inline-flex items-center gap-1"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Ver histórico de acertos e perdas</span>
+                </button>
+              )}
               <a
                 href={tip.sourceUrl}
                 target="_blank"

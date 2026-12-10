@@ -367,25 +367,8 @@ export default function App() {
     return DEFAULT_SETTINGS;
   });
 
-  const [history, setHistory] = useState<PredictionHistoryItem[]>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_HISTORY_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {
-      // Ignore storage errors
-    }
-    return [];
-  });
-
-  const [multipleHistory, setMultipleHistory] = useState<MultipleHistoryItem[]>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_MULTIPLE_HISTORY_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {
-      // Ignore storage errors
-    }
-    return [];
-  });
+  const [history, setHistory] = useState<PredictionHistoryItem[]>([]);
+  const [multipleHistory, setMultipleHistory] = useState<MultipleHistoryItem[]>([]);
 
   const [historyInitialSection, setHistoryInitialSection] = useState<
     'multiple' | 'analysis'
@@ -495,15 +478,59 @@ export default function App() {
     });
 
     const unsubscribe = onAuthStateChanged(auth, (user) => {
+      const prevUid = authUserRef.current?.uid ?? null;
       setAuthUser(user);
       setIsAuthReady(true);
+
+      try {
+        localStorage.removeItem(STORAGE_HISTORY_KEY);
+        localStorage.removeItem(STORAGE_MULTIPLE_HISTORY_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+
       if (user && !user.emailVerified) {
         setAuthError(
           'Sua conta Google precisa estar com e-mail verificado para sincronizar com o banco de dados.'
         );
       }
-      if (!user) {
+      if (!user || !user.emailVerified) {
         migratedUidRef.current = null;
+        historyRef.current = [];
+        multipleHistoryRef.current = [];
+        setHistory([]);
+        setMultipleHistory([]);
+        setLiveScoresUpdatedAt(null);
+        setMultipleCheckMessage(null);
+      } else if (prevUid !== user.uid) {
+        try {
+          const cachedHistoryRaw = localStorage.getItem(
+            `${STORAGE_HISTORY_KEY}_${user.uid}`
+          );
+          const cachedMultiplesRaw = localStorage.getItem(
+            `${STORAGE_MULTIPLE_HISTORY_KEY}_${user.uid}`
+          );
+          const nextHistory = cachedHistoryRaw ? JSON.parse(cachedHistoryRaw) : [];
+          const nextMultiples = cachedMultiplesRaw
+            ? JSON.parse(cachedMultiplesRaw)
+            : [];
+          historyRef.current = Array.isArray(nextHistory) ? nextHistory : [];
+          multipleHistoryRef.current = Array.isArray(nextMultiples)
+            ? nextMultiples
+            : [];
+          setHistory(historyRef.current);
+          setMultipleHistory(multipleHistoryRef.current);
+        } catch {
+          historyRef.current = [];
+          multipleHistoryRef.current = [];
+          setHistory([]);
+          setMultipleHistory([]);
+        }
+        setLiveScoresUpdatedAt(null);
+        setMultipleCheckMessage(null);
+      }
+
+      if (!user) {
         setIsAdmin(false);
         setAdminCheckDoneForUid(null);
         setUserAccount(null);
@@ -524,6 +551,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const canSeeHistory = Boolean(authUser && authUser.emailVerified);
     if (
       authUser &&
       adminCheckDoneForUid === authUser.uid &&
@@ -533,6 +561,8 @@ export default function App() {
       setActiveTab('profile');
     } else if ((!authUser || isAdmin) && activeTab === 'profile') {
       setActiveTab(isAdmin ? 'admin' : 'analyzer');
+    } else if (isAuthReady && !canSeeHistory && activeTab === 'history') {
+      setActiveTab('analyzer');
     } else if (
       activeTab === 'betting' &&
       !globalConfig.bettingMenuEnabled &&
@@ -541,6 +571,7 @@ export default function App() {
       setActiveTab('analyzer');
     }
   }, [
+    isAuthReady,
     authUser,
     adminCheckDoneForUid,
     isAdmin,
@@ -567,8 +598,6 @@ export default function App() {
         if (migratedUidRef.current !== uid) {
           migratedUidRef.current = uid;
           await migrateLocalDataToFirestore(uid, {
-            history: historyRef.current,
-            multipleHistory: multipleHistoryRef.current,
             settings: settingsRef.current,
             theme: themeRef.current,
           });
@@ -667,11 +696,15 @@ export default function App() {
     try {
       await signOutFirebase();
       migratedUidRef.current = null;
+      historyRef.current = [];
+      multipleHistoryRef.current = [];
       setIsAdmin(false);
       setAdminCheckDoneForUid(null);
       setUserAccount(null);
       setHistory([]);
       setMultipleHistory([]);
+      setLiveScoresUpdatedAt(null);
+      setMultipleCheckMessage(null);
       try {
         localStorage.removeItem(STORAGE_HISTORY_KEY);
         localStorage.removeItem(STORAGE_MULTIPLE_HISTORY_KEY);
@@ -680,7 +713,9 @@ export default function App() {
       }
       setIsMobileMoreOpen(false);
       setActiveTab((prev) =>
-        prev === 'profile' || prev === 'admin' ? 'analyzer' : prev
+        prev === 'profile' || prev === 'admin' || prev === 'history'
+          ? 'analyzer'
+          : prev
       );
       pushNotification(
         {
@@ -794,23 +829,45 @@ export default function App() {
   }, [isAuthReady, authUser, settings, theme]);
 
   useEffect(() => {
+    if (!isAuthReady || !authUser || !authUser.emailVerified) return;
     try {
-      localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(history));
+      localStorage.setItem(
+        `${STORAGE_HISTORY_KEY}_${authUser.uid}`,
+        JSON.stringify(history)
+      );
     } catch {
       // Ignore
     }
-  }, [history]);
+  }, [isAuthReady, authUser, history]);
 
   useEffect(() => {
+    if (!isAuthReady || !authUser || !authUser.emailVerified) return;
     try {
       localStorage.setItem(
-        STORAGE_MULTIPLE_HISTORY_KEY,
+        `${STORAGE_MULTIPLE_HISTORY_KEY}_${authUser.uid}`,
         JSON.stringify(multipleHistory)
       );
     } catch {
       // Ignore
     }
-  }, [multipleHistory]);
+  }, [isAuthReady, authUser, multipleHistory]);
+
+  const requireVerifiedUserForHistory = useCallback((): User | null => {
+    const user = authUserRef.current;
+    if (user && user.emailVerified) {
+      return user;
+    }
+    pushNotification(
+      {
+        title: 'Login necessário',
+        message:
+          'Conecte sua conta Google para gravar e visualizar seu histórico individual.',
+        category: 'system',
+      },
+      true
+    );
+    return null;
+  }, [pushNotification]);
 
   const fetchFixtures = useCallback(
     async (
@@ -1290,41 +1347,41 @@ export default function App() {
         setAnalysis(payload);
         setContextDelta(initialDelta);
 
-        const docId = sanitizeDocId(payload.id);
-        const alreadySaved = historyRef.current.some(
-          (item) => sanitizeDocId(item.id) === docId
-        );
-        if (!alreadySaved) {
-          const initialModel = calculatePoissonModel(
-            payload.data,
-            settingsRef.current,
-            {
-              homeDelta: initialDelta.home,
-              awayDelta: initialDelta.away,
-            }
+        const user = authUserRef.current;
+        if (user && user.emailVerified) {
+          const docId = sanitizeDocId(payload.id);
+          const alreadySaved = historyRef.current.some(
+            (item) => sanitizeDocId(item.id) === docId
           );
-          const autoEntry: PredictionHistoryItem = {
-            id: docId,
-            createdAt: new Date().toISOString(),
-            updatedAt: payload.updatedAt,
-            competition: payload.data.competition,
-            homeTeam: payload.data.homeTeam,
-            awayTeam: payload.data.awayTeam,
-            predictedHomePct: initialModel.homeWinPct,
-            predictedDrawPct: initialModel.drawPct,
-            predictedAwayPct: initialModel.awayWinPct,
-            expectedGoalsHome: initialModel.expectedGoalsHome,
-            expectedGoalsAway: initialModel.expectedGoalsAway,
-            mostLikelyScore: `${initialModel.mostLikelyScore.homeGoals} x ${initialModel.mostLikelyScore.awayGoals}`,
-            over25Pct: initialModel.over25Pct,
-            bttsPct: initialModel.bttsPct,
-            snapshot: payload,
-          };
-          const nextHistory = [autoEntry, ...historyRef.current];
-          historyRef.current = nextHistory;
-          setHistory(nextHistory);
-          const user = authUserRef.current;
-          if (user && user.emailVerified) {
+          if (!alreadySaved) {
+            const initialModel = calculatePoissonModel(
+              payload.data,
+              settingsRef.current,
+              {
+                homeDelta: initialDelta.home,
+                awayDelta: initialDelta.away,
+              }
+            );
+            const autoEntry: PredictionHistoryItem = {
+              id: docId,
+              createdAt: new Date().toISOString(),
+              updatedAt: payload.updatedAt,
+              competition: payload.data.competition,
+              homeTeam: payload.data.homeTeam,
+              awayTeam: payload.data.awayTeam,
+              predictedHomePct: initialModel.homeWinPct,
+              predictedDrawPct: initialModel.drawPct,
+              predictedAwayPct: initialModel.awayWinPct,
+              expectedGoalsHome: initialModel.expectedGoalsHome,
+              expectedGoalsAway: initialModel.expectedGoalsAway,
+              mostLikelyScore: `${initialModel.mostLikelyScore.homeGoals} x ${initialModel.mostLikelyScore.awayGoals}`,
+              over25Pct: initialModel.over25Pct,
+              bttsPct: initialModel.bttsPct,
+              snapshot: payload,
+            };
+            const nextHistory = [autoEntry, ...historyRef.current];
+            historyRef.current = nextHistory;
+            setHistory(nextHistory);
             void createUserAnalysis(user.uid, autoEntry).catch((err) =>
               setFirestoreError(
                 err instanceof Error ? err : new Error(String(err))
@@ -1387,6 +1444,8 @@ export default function App() {
   }, [analysis, history]);
 
   const handleSaveToHistory = () => {
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
     if (!analysis || !model || isSavedInHistory) return;
     const entry: PredictionHistoryItem = {
       id: sanitizeDocId(analysis.id),
@@ -1406,15 +1465,14 @@ export default function App() {
       snapshot: analysis,
     };
     setHistory((prev) => [entry, ...prev]);
-    const user = authUserRef.current;
-    if (user && user.emailVerified) {
-      void createUserAnalysis(user.uid, entry).catch((err) =>
-        setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
+    void createUserAnalysis(user.uid, entry).catch((err) =>
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+    );
   };
 
   const handleRecordScore = (id: string, homeGoals: number, awayGoals: number) => {
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
     const nextActualScore = {
       homeGoals,
       awayGoals,
@@ -1430,24 +1488,20 @@ export default function App() {
           : item
       )
     );
-    const user = authUserRef.current;
-    if (user && user.emailVerified) {
-      void updateUserAnalysisScore(user.uid, id, {
-        actualScore: nextActualScore,
-      }).catch((err) =>
-        setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
+    void updateUserAnalysisScore(user.uid, id, {
+      actualScore: nextActualScore,
+    }).catch((err) =>
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+    );
   };
 
   const handleDeleteHistory = (id: string) => {
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
     setHistory((prev) => prev.filter((item) => item.id !== id));
-    const user = authUserRef.current;
-    if (user && user.emailVerified) {
-      void deleteUserAnalysis(user.uid, id).catch((err) =>
-        setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
+    void deleteUserAnalysis(user.uid, id).catch((err) =>
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+    );
   };
 
   const handleLoadSnapshot = (item: PredictionHistoryItem) => {
@@ -1523,6 +1577,8 @@ export default function App() {
   };
 
   const handleSaveMultipleTip = (payload: SaveMultiplePayload) => {
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
     if (!currentTipSignature || isMultipleSavedInHistory) return;
     const item: MultipleHistoryItem = {
       id: sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
@@ -1545,12 +1601,9 @@ export default function App() {
       status: 'pending',
     };
     setMultipleHistory((prev) => [item, ...prev]);
-    const user = authUserRef.current;
-    if (user && user.emailVerified) {
-      void createUserMultiple(user.uid, item).catch((err) =>
-        setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
+    void createUserMultiple(user.uid, item).catch((err) =>
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+    );
   };
 
   const savedSuperTipSignatures = useMemo(
@@ -1559,6 +1612,8 @@ export default function App() {
   );
 
   const handleSaveSuperCombinedTip = (payload: SaveSuperCombinedPayload) => {
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
     if (!payload.signature || savedSuperTipSignatures.has(payload.signature)) return;
     const defaultStake = 50;
     const item: MultipleHistoryItem = {
@@ -1588,12 +1643,9 @@ export default function App() {
             : 'Super Dica Combinada multi-mercados (melhor margem de acerto)',
     };
     setMultipleHistory((prev) => [item, ...prev]);
-    const user = authUserRef.current;
-    if (user && user.emailVerified) {
-      void createUserMultiple(user.uid, item).catch((err) =>
-        setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
+    void createUserMultiple(user.uid, item).catch((err) =>
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+    );
   };
 
   const deriveTipStatus = (legs: { status: MultipleLegStatus }[]): MultipleTipStatus => {
@@ -1607,7 +1659,8 @@ export default function App() {
     legIndex: number,
     status: MultipleLegStatus
   ) => {
-    const user = authUserRef.current;
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
     const current = multipleHistoryRef.current.find((m) => m.id === itemId);
     if (current?.status === 'cashed_out') return;
     let nextSyncPayload: {
@@ -1644,7 +1697,7 @@ export default function App() {
       })
     );
 
-    if (user && user.emailVerified && nextSyncPayload) {
+    if (nextSyncPayload) {
       void updateUserMultipleSlip(user.uid, itemId, nextSyncPayload).catch((err) =>
         setFirestoreError(err instanceof Error ? err : new Error(String(err)))
       );
@@ -1652,7 +1705,8 @@ export default function App() {
   };
 
   const handleResolveMultipleTip = (itemId: string, status: MultipleTipStatus) => {
-    const user = authUserRef.current;
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
     const current = multipleHistoryRef.current.find((m) => m.id === itemId);
     if (current?.status === 'cashed_out') return;
     let nextSyncPayload: {
@@ -1699,7 +1753,7 @@ export default function App() {
       })
     );
 
-    if (user && user.emailVerified && nextSyncPayload) {
+    if (nextSyncPayload) {
       void updateUserMultipleSlip(user.uid, itemId, nextSyncPayload).catch((err) =>
         setFirestoreError(err instanceof Error ? err : new Error(String(err)))
       );
@@ -1707,13 +1761,12 @@ export default function App() {
   };
 
   const handleDeleteMultipleItem = (itemId: string) => {
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
     setMultipleHistory((prev) => prev.filter((item) => item.id !== itemId));
-    const user = authUserRef.current;
-    if (user && user.emailVerified) {
-      void deleteUserMultiple(user.uid, itemId).catch((err) =>
-        setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
+    void deleteUserMultiple(user.uid, itemId).catch((err) =>
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+    );
   };
 
   const refreshHistoryLiveScores = useCallback(
@@ -1722,6 +1775,10 @@ export default function App() {
       allowWebFallback?: boolean;
       silent?: boolean;
     }) => {
+      const activeUser = authUserRef.current;
+      if (!activeUser || !activeUser.emailVerified) {
+        return;
+      }
       const forceRefresh = Boolean(options?.forceRefresh);
       const allowWebFallback = Boolean(options?.allowWebFallback);
       const silent = Boolean(options?.silent);
@@ -2033,9 +2090,9 @@ export default function App() {
     []
   );
 
-  // Auto-load live scores when entering Histórico + poll every 45s while visible & active
+  // Auto-load live scores when entering Histórico (logged in) + poll every 45s while visible & active
   useEffect(() => {
-    if (activeTab !== 'history') return;
+    if (activeTab !== 'history' || !authUser || !authUser.emailVerified) return;
     if (historyRef.current.length === 0 && multipleHistoryRef.current.length === 0) {
       return;
     }
@@ -2072,7 +2129,7 @@ export default function App() {
     return () => {
       window.clearInterval(intervalId);
     };
-  }, [activeTab, refreshHistoryLiveScores]);
+  }, [activeTab, authUser, refreshHistoryLiveScores]);
 
   const handleCheckMultipleResults = useCallback(() => {
     refreshHistoryLiveScores({
@@ -2084,6 +2141,8 @@ export default function App() {
 
   const handleImportBetSlip = useCallback(
     (item: MultipleHistoryItem) => {
+      const user = requireVerifiedUserForHistory();
+      if (!user) return;
       const normalizedItem: MultipleHistoryItem = {
         ...item,
         id: sanitizeDocId(item.id),
@@ -2091,12 +2150,9 @@ export default function App() {
       const next = [normalizedItem, ...multipleHistoryRef.current];
       multipleHistoryRef.current = next;
       setMultipleHistory(next);
-      const user = authUserRef.current;
-      if (user && user.emailVerified) {
-        void createUserMultiple(user.uid, normalizedItem).catch((err) =>
-          setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-        );
-      }
+      void createUserMultiple(user.uid, normalizedItem).catch((err) =>
+        setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+      );
       setMultipleCheckMessage(
         'Bilhete importado no histórico. Buscando placares ao vivo na web...'
       );
@@ -2106,7 +2162,7 @@ export default function App() {
         silent: false,
       });
     },
-    [refreshHistoryLiveScores]
+    [refreshHistoryLiveScores, requireVerifiedUserForHistory]
   );
 
   const handleSaveDailyBetSlip = useCallback(
@@ -2118,8 +2174,10 @@ export default function App() {
       totalOdd: number;
       potentialReturn: number;
       combinedProbabilityPct: number;
-    }) => {
-      if (payload.selections.length === 0) return;
+    }): boolean => {
+      const user = requireVerifiedUserForHistory();
+      if (!user) return false;
+      if (payload.selections.length === 0) return false;
       const sig = `bets:${payload.betType}:${payload.selections
         .map((s) => `${s.match.eventId}:${s.marketKey}`)
         .join('|')}:${Date.now()}`;
@@ -2194,23 +2252,23 @@ export default function App() {
       };
 
       setMultipleHistory((prev) => [item, ...prev]);
-      const user = authUserRef.current;
-      if (user && user.emailVerified) {
-        void createUserMultiple(user.uid, item).catch((err) =>
-          setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-        );
-      }
+      void createUserMultiple(user.uid, item).catch((err) =>
+        setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+      );
       pushNotification({
         title: 'Bilhete salvo no Histórico',
         message: `${compTitle} · Odd @${payload.totalOdd.toFixed(2)}`,
         category: 'bet',
       });
+      return true;
     },
-    [pushNotification]
+    [pushNotification, requireVerifiedUserForHistory]
   );
 
   const handleCashOutSlip = useCallback(
     (itemId: string, cashOutAmount: number) => {
+      const user = requireVerifiedUserForHistory();
+      if (!user) return;
       const current = multipleHistoryRef.current.find((m) => m.id === itemId);
       if (!current || current.status !== 'pending') return;
       const nowIso = new Date().toISOString();
@@ -2230,15 +2288,12 @@ export default function App() {
         )
       );
 
-      const user = authUserRef.current;
-      if (user && user.emailVerified) {
-        void cashOutUserMultipleSlip(user.uid, itemId, safeAmount, nowIso).catch(
-          (err) =>
-            setFirestoreError(
-              err instanceof Error ? err : new Error(String(err))
-            )
-        );
-      }
+      void cashOutUserMultipleSlip(user.uid, itemId, safeAmount, nowIso).catch(
+        (err) =>
+          setFirestoreError(
+            err instanceof Error ? err : new Error(String(err))
+          )
+      );
 
       pushNotification({
         title: 'Cash-Out confirmado',
@@ -2248,7 +2303,7 @@ export default function App() {
         category: 'bet',
       });
     },
-    [pushNotification]
+    [pushNotification, requireVerifiedUserForHistory]
   );
 
   const handleAnalyzeDailyBetMatch = useCallback(
@@ -2262,6 +2317,7 @@ export default function App() {
     [runAnalysis]
   );
 
+  const showHistoryMenu = Boolean(authUser && authUser.emailVerified);
   const showProfileMenu = Boolean(authUser && !isAdmin);
   const showAdminMenu = !authUser || isAdmin;
 
@@ -2278,7 +2334,9 @@ export default function App() {
     { id: 'tips', label: 'Dicas quentes', mobileLabel: 'Dicas', icon: Flame },
     { id: 'fixtures', label: 'Jogos', icon: CalendarDays },
     { id: 'modules', label: 'Modelos', icon: Layers },
-    { id: 'history', label: 'Histórico', icon: BookmarkCheck },
+    ...(showHistoryMenu
+      ? [{ id: 'history' as AppTab, label: 'Histórico', icon: BookmarkCheck }]
+      : []),
     { id: 'settings', label: 'Ajustes', icon: SlidersHorizontal },
     ...(showProfileMenu
       ? [{ id: 'profile' as AppTab, label: 'Perfil', icon: UserIcon }]
@@ -2294,7 +2352,7 @@ export default function App() {
     'tips',
     'fixtures',
     'modules',
-    'history',
+    ...(showHistoryMenu ? (['history'] as AppTab[]) : []),
   ];
   const mobilePrimaryItems = navItems.filter((i) =>
     mobilePrimaryTabIds.includes(i.id)
@@ -2305,6 +2363,11 @@ export default function App() {
   const isSecondaryActive = mobileSecondaryItems.some((i) => i.id === activeTab);
 
   const selectTab = (tab: AppTab) => {
+    if (tab === 'history' && !showHistoryMenu) {
+      requireVerifiedUserForHistory();
+      setIsMobileMoreOpen(false);
+      return;
+    }
     setActiveTab(tab);
     setIsMobileMoreOpen(false);
   };
@@ -2536,12 +2599,17 @@ export default function App() {
               savedSignatures={savedSuperTipSignatures}
               isCalibratingAi={isCalibratingSuperAi}
               aiError={superAiError}
+              canUseHistory={showHistoryMenu}
               onCalibrateAi={() =>
                 void calibrateSuperTipWithAi(Boolean(superCombinedTip?.aiEnhanced))
               }
               onRefresh={() => fetchSuperCombinedTip(true)}
               onOpenTipsMenu={() => setActiveTab('tips')}
               onOpenHistory={() => {
+                if (!showHistoryMenu) {
+                  requireVerifiedUserForHistory();
+                  return;
+                }
                 setHistoryInitialSection('multiple');
                 setActiveTab('history');
               }}
@@ -2559,7 +2627,12 @@ export default function App() {
             error={dailyBetsError}
             oddsMarginPct={globalConfig.oddsMarginPct}
             minTipProbabilityPct={globalConfig.minTipProbabilityPct}
-            pendingSlips={multipleHistory.filter((m) => m.status === 'pending')}
+            pendingSlips={
+              showHistoryMenu
+                ? multipleHistory.filter((m) => m.status === 'pending')
+                : []
+            }
+            canUseHistory={showHistoryMenu}
             onRefresh={() => fetchDailyBets(true)}
             onAnalyzeMatch={handleAnalyzeDailyBetMatch}
             onSaveBetSlip={handleSaveDailyBetSlip}
@@ -2623,9 +2696,14 @@ export default function App() {
                   true
                 )
               }
+              canUseHistory={showHistoryMenu}
               onSelectLeg={handleSelectMultipleLeg}
               onSaveToHistory={handleSaveMultipleTip}
               onOpenMultipleHistory={() => {
+                if (!showHistoryMenu) {
+                  requireVerifiedUserForHistory();
+                  return;
+                }
                 setHistoryInitialSection('multiple');
                 setActiveTab('history');
               }}
@@ -2899,6 +2977,7 @@ export default function App() {
                     model={model}
                     isSaved={isSavedInHistory}
                     isRefreshing={isAnalyzing}
+                    canUseHistory={showHistoryMenu}
                     onSaveToHistory={handleSaveToHistory}
                     onRefresh={() =>
                       runAnalysis(
@@ -3196,7 +3275,11 @@ export default function App() {
         {/* Phones (< md): Fits all primary destinations including Modelos with zero horizontal cutoff */}
         <div
           className={`md:hidden grid items-center min-h-[56px] px-0.5 ${
-            mobilePrimaryItems.length === 6 ? 'grid-cols-6' : 'grid-cols-5'
+            mobilePrimaryItems.length === 6
+              ? 'grid-cols-6'
+              : mobilePrimaryItems.length === 5
+                ? 'grid-cols-5'
+                : 'grid-cols-4'
           }`}
         >
           {mobilePrimaryItems.map((item) => {

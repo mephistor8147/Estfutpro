@@ -10,6 +10,7 @@ interface ProbabilityHeroProps {
   model: PoissonModelResult;
   isSaved: boolean;
   isRefreshing: boolean;
+  canUseHistory?: boolean;
   onSaveToHistory: () => void;
   onRefresh: () => void;
   onOpenModules: () => void;
@@ -20,6 +21,7 @@ export const ProbabilityHero: React.FC<ProbabilityHeroProps> = ({
   model,
   isSaved,
   isRefreshing,
+  canUseHistory = false,
   onSaveToHistory,
   onRefresh,
   onOpenModules,
@@ -275,15 +277,25 @@ export const ProbabilityHero: React.FC<ProbabilityHeroProps> = ({
           <button
             type="button"
             onClick={onSaveToHistory}
-            disabled={isSaved}
+            disabled={canUseHistory && isSaved}
             className={`flex-1 basis-[155px] min-h-[44px] px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-              isSaved
+              canUseHistory && isSaved
                 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 cursor-default'
                 : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white active:scale-[0.99]'
             }`}
           >
-            {isSaved ? <Check className="w-4 h-4 shrink-0" /> : <Bookmark className="w-4 h-4 shrink-0" />}
-            <span>{isSaved ? 'Salvo no histórico' : 'Salvar previsão'}</span>
+            {canUseHistory && isSaved ? (
+              <Check className="w-4 h-4 shrink-0" />
+            ) : (
+              <Bookmark className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {canUseHistory
+                ? isSaved
+                  ? 'Salvo no histórico'
+                  : 'Salvar previsão'
+                : 'Entrar para salvar'}
+            </span>
           </button>
 
           <button
