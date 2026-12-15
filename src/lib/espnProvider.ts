@@ -1034,8 +1034,13 @@ export async function fetchEspnLiveFixtures(
 
   for (const { slug, data } of initialResults) {
     const activeCount = (data?.events || []).filter((ev: any) => {
-      const st = ev?.competitions?.[0]?.status?.type;
-      return !st?.completed && st?.state !== 'post';
+      const compStatus = ev?.competitions?.[0]?.status;
+      const st = compStatus?.type;
+      return (
+        !st?.completed &&
+        st?.state !== 'post' &&
+        !isEspnStatusCancelledOrPostponed(compStatus).cancelled
+      );
     }).length;
 
     if (activeCount < 3) {
@@ -1084,8 +1089,14 @@ export async function fetchEspnLiveFixtures(
       const state = statusType?.state; // 'pre' | 'in' | 'post'
       const completed = Boolean(statusType?.completed);
 
-      // Strictly keep ONLY current (in progress) or future (pre) matches
-      if (completed || state === 'post') continue;
+      // Strictly keep ONLY current (in progress) or future (pre) non-canceled matches
+      if (
+        completed ||
+        state === 'post' ||
+        isEspnStatusCancelledOrPostponed(comp?.status).cancelled
+      ) {
+        continue;
+      }
 
       const isLive = state === 'in';
       if (isLive && !includeLive) continue;
@@ -2135,8 +2146,15 @@ export async function buildMultipleTipViaEspn(
       const state = statusType?.state;
       const completed = Boolean(statusType?.completed);
 
-      // Strictly upcoming matches for the multiple slip
-      if (!eventId || completed || state !== 'pre') continue;
+      // Strictly upcoming non-canceled matches for the multiple slip
+      if (
+        !eventId ||
+        completed ||
+        state !== 'pre' ||
+        isEspnStatusCancelledOrPostponed(comp?.status).cancelled
+      ) {
+        continue;
+      }
 
       const evDate = ev?.date ? new Date(ev.date) : null;
       const timestamp = evDate && !Number.isNaN(evDate.getTime()) ? evDate.getTime() : 0;
@@ -3043,7 +3061,14 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       const state = statusType?.state;
       const completed = Boolean(statusType?.completed);
 
-      if (!eventId || completed || state !== 'pre') continue;
+      if (
+        !eventId ||
+        completed ||
+        state !== 'pre' ||
+        isEspnStatusCancelledOrPostponed(comp?.status).cancelled
+      ) {
+        continue;
+      }
 
       const evDate = ev?.date ? new Date(ev.date) : null;
       const timestamp = evDate && !Number.isNaN(evDate.getTime()) ? evDate.getTime() : 0;
@@ -4354,10 +4379,61 @@ function extractEspnNumericScore(competitor: any): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
+function isEspnStatusCancelledOrPostponed(statusObj: any): {
+  cancelled: boolean;
+  detail: string;
+} {
+  const statusType = statusObj?.type;
+  const rawState = String(statusType?.state || '').toLowerCase();
+  const typeName = String(statusType?.name || '').toUpperCase();
+  const shortDetail = String(statusType?.shortDetail || '').trim();
+  const detail = String(statusType?.detail || '').trim();
+  const description = String(statusType?.description || '').trim();
+  const combined = `${typeName} ${shortDetail} ${detail} ${description}`;
+
+  const isPostponed =
+    /POSTPON|\bPPD\b|ADIAD/i.test(combined);
+  const isSuspended =
+    /SUSPEND|SUSPENS/i.test(combined);
+  const isAbandoned =
+    /ABANDON|INTERRUPT|INTERROMPID/i.test(combined);
+  const isExplicitCancel =
+    rawState === 'cancelled' ||
+    rawState === 'canceled' ||
+    /CANCELL?ED|STATUS_CANCELED|STATUS_CANCELLED|CANCELAD|FORFEIT|\bWO\b/i.test(
+      combined
+    );
+
+  if (!isPostponed && !isSuspended && !isAbandoned && !isExplicitCancel) {
+    return { cancelled: false, detail: '' };
+  }
+
+  if (isPostponed) {
+    return { cancelled: true, detail: 'Cancelada (Adiado)' };
+  }
+  if (isSuspended) {
+    return { cancelled: true, detail: 'Cancelada (Suspenso)' };
+  }
+  if (isAbandoned) {
+    return { cancelled: true, detail: 'Cancelada (Interrompido)' };
+  }
+  return { cancelled: true, detail: 'Partida cancelada' };
+}
+
 function formatEspnLiveStatus(
   statusObj: any,
   isoDate?: string
 ): { state: MatchLiveState; completed: boolean; clock?: string; statusDetail: string } {
+  const cancelInfo = isEspnStatusCancelledOrPostponed(statusObj);
+  if (cancelInfo.cancelled) {
+    return {
+      state: 'cancelled',
+      completed: false,
+      clock: 'CANC',
+      statusDetail: cancelInfo.detail,
+    };
+  }
+
   const statusType = statusObj?.type;
   const rawState = String(statusType?.state || '').toLowerCase();
   const typeName = String(statusType?.name || '').toUpperCase();
@@ -4540,11 +4616,14 @@ function findBestPoolMatch(
     }
 
     // Guard against attaching stale matches from months earlier/later
+    const isCancelledEv = isEspnStatusCancelledOrPostponed(ev.status).cancelled;
     const state = String(ev.status?.type?.state || '').toLowerCase();
     const DAY_MS = 1000 * 60 * 60 * 24;
     if (ev.timestamp > 0 && Number.isFinite(hintTs)) {
       const signedDiffDays = (ev.timestamp - hintTs) / DAY_MS;
-      if (state === 'post') {
+      if (isCancelledEv) {
+        if (signedDiffDays < -7 || signedDiffDays > 30) continue;
+      } else if (state === 'post') {
         // Completed match must have occurred near or shortly after the saved prediction
         if (signedDiffDays < -3 || signedDiffDays > 16) continue;
       } else if (state === 'pre') {
@@ -4632,13 +4711,18 @@ export async function fetchLiveScoresViaEspn(
     const homeGoals = extractEspnNumericScore(home);
     const awayGoals = extractEspnNumericScore(away);
 
+    const isCancelled = statusInfo.state === 'cancelled';
     const hasScore =
+      !isCancelled &&
       (statusInfo.state === 'in' || statusInfo.state === 'post') &&
       homeGoals !== null &&
       awayGoals !== null;
 
-    const marketStatus: MultipleLegStatus | undefined =
-      item.marketLabel && statusInfo.completed && hasScore
+    const marketStatus: MultipleLegStatus | undefined = isCancelled
+      ? item.marketLabel
+        ? 'cancelled'
+        : undefined
+      : item.marketLabel && statusInfo.completed && hasScore
         ? evaluateMultipleMarketOutcome(
             item.marketLabel,
             item.homeTeam,
@@ -4741,13 +4825,18 @@ export async function fetchLiveScoresViaEspn(
       const statusInfo = formatEspnLiveStatus(event.status, event.dateIso);
       const rawHome = swapped ? event.awayGoals : event.homeGoals;
       const rawAway = swapped ? event.homeGoals : event.awayGoals;
+      const isCancelled = statusInfo.state === 'cancelled';
       const hasScore =
+        !isCancelled &&
         (statusInfo.state === 'in' || statusInfo.state === 'post') &&
         rawHome !== null &&
         rawAway !== null;
 
-      const marketStatus: MultipleLegStatus | undefined =
-        item.marketLabel && statusInfo.completed && hasScore
+      const marketStatus: MultipleLegStatus | undefined = isCancelled
+        ? item.marketLabel
+          ? 'cancelled'
+          : undefined
+        : item.marketLabel && statusInfo.completed && hasScore
           ? evaluateMultipleMarketOutcome(
               item.marketLabel,
               item.homeTeam,
@@ -4843,13 +4932,18 @@ export async function fetchLiveScoresViaEspn(
         const statusInfo = formatEspnLiveStatus(event.status, event.dateIso);
         const rawHome = swapped ? event.awayGoals : event.homeGoals;
         const rawAway = swapped ? event.homeGoals : event.awayGoals;
+        const isCancelled = statusInfo.state === 'cancelled';
         const hasScore =
+          !isCancelled &&
           (statusInfo.state === 'in' || statusInfo.state === 'post') &&
           rawHome !== null &&
           rawAway !== null;
 
-        const marketStatus: MultipleLegStatus | undefined =
-          item.marketLabel && statusInfo.completed && hasScore
+        const marketStatus: MultipleLegStatus | undefined = isCancelled
+          ? item.marketLabel
+            ? 'cancelled'
+            : undefined
+          : item.marketLabel && statusInfo.completed && hasScore
             ? evaluateMultipleMarketOutcome(
                 item.marketLabel,
                 item.homeTeam,
@@ -4923,7 +5017,12 @@ export async function checkMultipleLegsResultsViaEspn(
       clock: res?.clock,
       statusDetail: res?.statusDetail,
       completed: Boolean(res?.completed),
-      status: res?.completed && res.marketStatus ? res.marketStatus : 'pending',
+      status:
+        res?.state === 'cancelled' || res?.marketStatus === 'cancelled'
+          ? 'cancelled'
+          : res?.completed && res.marketStatus
+            ? res.marketStatus
+            : 'pending',
       actualScore: hasScore
         ? {
             homeGoals: res.homeGoals!,
@@ -5120,7 +5219,13 @@ export async function fetchTodayBettingMatchesViaEspn(options?: {
     const statusType = comp?.status?.type;
     const stateRaw = statusType?.state;
     const completed = Boolean(statusType?.completed);
-    if (completed || stateRaw === 'post') return;
+    if (
+      completed ||
+      stateRaw === 'post' ||
+      isEspnStatusCancelledOrPostponed(comp?.status).cancelled
+    ) {
+      return;
+    }
 
     const state: MatchLiveState = stateRaw === 'in' ? 'in' : 'pre';
     if (state === 'in' && !includeLive) return;

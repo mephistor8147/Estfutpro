@@ -583,7 +583,11 @@ function sanitizeLegs(legs: MultipleHistoryLeg[]): MultipleHistoryLeg[] {
       expectedGoalsHome: clampNum(leg.expectedGoalsHome, 0, 15, 1),
       expectedGoalsAway: clampNum(leg.expectedGoalsAway, 0, 15, 1),
       status:
-        leg.status === 'won' || leg.status === 'lost' ? leg.status : 'pending',
+        leg.status === 'won' ||
+        leg.status === 'lost' ||
+        leg.status === 'cancelled'
+          ? leg.status
+          : 'pending',
     })
   );
 }
@@ -611,7 +615,8 @@ function buildMultipleCreateDoc(uid: string, item: MultipleHistoryItem) {
     status:
       item.status === 'won' ||
       item.status === 'lost' ||
-      item.status === 'cashed_out'
+      item.status === 'cashed_out' ||
+      item.status === 'cancelled'
         ? item.status
         : 'pending',
     savedAtIso: clampStr(item.createdAt, 64, nowIso),
@@ -657,7 +662,10 @@ function mapMultipleSnap(
       ? d.betType
       : undefined;
   const status: MultipleTipStatus =
-    d.status === 'won' || d.status === 'lost' || d.status === 'cashed_out'
+    d.status === 'won' ||
+    d.status === 'lost' ||
+    d.status === 'cashed_out' ||
+    d.status === 'cancelled'
       ? d.status
       : 'pending';
   return {
@@ -752,7 +760,8 @@ export async function updateUserMultipleSlip(
     status:
       updates.status === 'won' ||
       updates.status === 'lost' ||
-      updates.status === 'cashed_out'
+      updates.status === 'cashed_out' ||
+      updates.status === 'cancelled'
         ? updates.status
         : 'pending',
     resolvedAt: updates.resolvedAt

@@ -124,13 +124,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         ? Math.round((wonMultiples / resolvedMultiples.length) * 100)
         : null;
 
-    const netBalance = resolvedMultiples.reduce((acc, m) => {
-      if (m.status === 'won') return acc + (m.potentialReturn - m.stake);
+    const netBalance = multipleHistory.reduce((acc, m) => {
+      if (m.status === 'won') {
+        const activeLegs = (m.legs || []).filter((l) => l.status !== 'cancelled');
+        const hasCancelled = (m.legs || []).some((l) => l.status === 'cancelled');
+        if (hasCancelled && activeLegs.length > 0) {
+          const allExplicit = activeLegs.every((l) => l.odd >= 1.01);
+          const effOdd = allExplicit
+            ? activeLegs.reduce((p, l) => p * l.odd, 1)
+            : m.totalOdd /
+              Math.max(
+                1,
+                (m.legs || [])
+                  .filter((l) => l.status === 'cancelled')
+                  .reduce((p, l) => p * (l.odd > 1.01 ? l.odd : 1), 1)
+              );
+          return acc + (m.stake * Math.max(1, effOdd) - m.stake);
+        }
+        return acc + (m.potentialReturn - m.stake);
+      }
       if (m.status === 'lost') return acc - m.stake;
+      if (m.status === 'cashed_out') return acc + ((m.cashedOutAmount ?? 0) - m.stake);
       return acc;
     }, 0);
 
-    const finishedAnalyses = history.filter((h) => h.actualScore !== undefined);
+    const finishedAnalyses = history.filter(
+      (h) => h.actualScore !== undefined && h.liveScore?.state !== 'cancelled'
+    );
     const wonAnalyses = finishedAnalyses.filter((h) => {
       if (!h.actualScore) return false;
       const fav =
@@ -465,14 +485,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           ? 'text-emerald-700 dark:text-emerald-400'
                           : item.status === 'lost'
                             ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-amber-700 dark:text-amber-400'
+                            : item.status === 'cashed_out'
+                              ? 'text-sky-700 dark:text-sky-400'
+                              : item.status === 'cancelled'
+                                ? 'text-slate-600 dark:text-slate-300'
+                                : 'text-amber-700 dark:text-amber-400'
                       }`}
                     >
                       {item.status === 'won'
                         ? 'Acerto'
                         : item.status === 'lost'
                           ? 'Perda'
-                          : 'Pendente'}
+                          : item.status === 'cashed_out'
+                            ? 'Cash-Out'
+                            : item.status === 'cancelled'
+                              ? 'Cancelada'
+                              : 'Pendente'}
                     </span>
                   </div>
                 ))}
@@ -521,9 +549,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       </div>
                     </div>
                     <span className="font-mono text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0 tabular-nums">
-                      {item.actualScore
-                        ? `${item.actualScore.homeGoals} × ${item.actualScore.awayGoals}`
-                        : `Est. ${item.mostLikelyScore}`}
+                      {item.liveScore?.state === 'cancelled'
+                        ? 'Cancelada'
+                        : item.actualScore
+                          ? `${item.actualScore.homeGoals} × ${item.actualScore.awayGoals}`
+                          : `Est. ${item.mostLikelyScore}`}
                     </span>
                   </div>
                 ))}

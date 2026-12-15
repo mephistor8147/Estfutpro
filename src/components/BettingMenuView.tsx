@@ -1074,7 +1074,13 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                             {leg.marketLabel}
                           </strong>
                         </span>
-                        {liveH !== undefined && liveA !== undefined ? (
+                        {leg.status === 'cancelled' ||
+                        liveMatch?.state === 'cancelled' ||
+                        leg.liveScore?.state === 'cancelled' ? (
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold shrink-0">
+                            Cancelada
+                          </span>
+                        ) : liveH !== undefined && liveA !== undefined ? (
                           <span className="font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums shrink-0">
                             {liveH}-{liveA}
                             {liveClock ? ` (${liveClock})` : ''}

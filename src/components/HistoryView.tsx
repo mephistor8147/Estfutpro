@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Ban,
   BarChart3,
   Check,
   CheckCircle2,
@@ -28,7 +29,11 @@ import {
   generateAnalysisResultPng,
   generateMultipleResultPng,
 } from '../lib/shareMultipleImage.ts';
-import { evaluateSlipCashOut } from '../lib/sportsbookEngine.ts';
+import {
+  computeEffectiveMultipleMetrics,
+  evaluateSlipCashOut,
+  isCancelledStatusDetail,
+} from '../lib/sportsbookEngine.ts';
 import { BetSlipUploadModal } from './BetSlipUploadModal.tsx';
 import { CompetitionFlag } from './CompetitionFlag.tsx';
 import { MiniPitch } from './MiniPitch.tsx';
@@ -101,6 +106,9 @@ function normalizeTextSimple(str: string): string {
 function getLiveLegPartialSignal(
   leg: MultipleHistoryLeg
 ): { label: string; positive: boolean } | null {
+  if (leg.status === 'cancelled' || leg.liveScore?.state === 'cancelled') {
+    return null;
+  }
   if (leg.liveScore?.state !== 'in') return null;
   const hGoals = leg.liveScore.homeGoals;
   const aGoals = leg.liveScore.awayGoals;
@@ -231,7 +239,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 }) => {
   const [section, setSection] = useState<'multiple' | 'analysis'>(initialSection);
   const [multipleFilter, setMultipleFilter] = useState<
-    'all' | 'won' | 'lost' | 'cashed_out' | 'pending'
+    'all' | 'won' | 'lost' | 'cashed_out' | 'cancelled' | 'pending'
   >('all');
   const [confirmingCashOutId, setConfirmingCashOutId] = useState<string | null>(
     null
@@ -272,6 +280,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const multipleCashedOutCount = multipleHistory.filter(
     (m) => m.status === 'cashed_out'
   ).length;
+  const multipleCancelledCount = multipleHistory.filter(
+    (m) => m.status === 'cancelled'
+  ).length;
   const multiplePendingCount = multipleHistory.filter(
     (m) => m.status === 'pending'
   ).length;
@@ -284,16 +295,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       : null;
 
   const multipleNetBalance = multipleHistory.reduce((acc, item) => {
-    if (item.status === 'won') {
-      return acc + (item.potentialReturn - item.stake);
-    }
-    if (item.status === 'lost') {
-      return acc - item.stake;
-    }
-    if (item.status === 'cashed_out') {
-      return acc + ((item.cashedOutAmount ?? 0) - item.stake);
-    }
-    return acc;
+    return acc + computeEffectiveMultipleMetrics(item).netBalance;
   }, 0);
 
   const filteredMultiples =
@@ -302,13 +304,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       : multipleHistory.filter((item) => item.status === multipleFilter);
 
   // Metrics for Analises 1X2
+  const isAnalysisCancelled = (item: PredictionHistoryItem) =>
+    item.liveScore?.state === 'cancelled' ||
+    (item.actualScore === undefined &&
+      isCancelledStatusDetail(item.liveScore?.statusDetail));
+
   const leagues = Array.from(new Set(history.map((h) => h.competition)));
   const filteredAnalyses =
     filterLeague === 'all'
       ? history
       : history.filter((h) => h.competition === filterLeague);
 
-  const finished = history.filter((h) => h.actualScore !== undefined);
+  const finished = history.filter(
+    (h) => h.actualScore !== undefined && !isAnalysisCancelled(h)
+  );
   const correct1X2 = finished.filter((h) => {
     if (!h.actualScore) return false;
     return (
@@ -334,11 +343,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
   const liveMultipleGamesCount = multipleHistory.reduce(
     (sum, item) =>
-      sum + item.legs.filter((leg) => leg.liveScore?.state === 'in').length,
+      sum +
+      item.legs.filter(
+        (leg) => leg.status !== 'cancelled' && leg.liveScore?.state === 'in'
+      ).length,
     0
   );
   const liveAnalysisGamesCount = history.filter(
-    (item) => item.liveScore?.state === 'in'
+    (item) => !isAnalysisCancelled(item) && item.liveScore?.state === 'in'
   ).length;
   const formattedLiveSync = liveScoresUpdatedAt
     ? new Intl.DateTimeFormat('pt-BR', {
@@ -777,6 +789,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     { id: 'won', label: `Acertos (${multipleWonCount})` },
                     { id: 'lost', label: `Perdas (${multipleLostCount})` },
                     { id: 'cashed_out', label: `Cash-Out (${multipleCashedOutCount})` },
+                    { id: 'cancelled', label: `Canceladas (${multipleCancelledCount})` },
                     { id: 'pending', label: `Pendentes (${multiplePendingCount})` },
                   ] as const
                 ).map((tab) => (
@@ -833,14 +846,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   minute: '2-digit',
                 }).format(new Date(item.createdAt));
 
-                const netValue =
-                  item.status === 'won'
-                    ? item.potentialReturn - item.stake
-                    : item.status === 'lost'
-                      ? -item.stake
-                      : item.status === 'cashed_out'
-                        ? (item.cashedOutAmount ?? 0) - item.stake
-                        : 0;
+                const effective = computeEffectiveMultipleMetrics(item);
+                const netValue = effective.netBalance;
 
                 const cashOutOffer =
                   item.status === 'pending'
@@ -878,10 +885,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               </span>
                             </>
                           )}{' '}
-                          · Odd total{' '}
+                          · {effective.hasCancelledLegs ? 'Odd ajustada' : 'Odd total'}{' '}
                           <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                            {item.totalOdd.toFixed(2)}
+                            {effective.effectiveOdd.toFixed(2)}
                           </span>
+                          {effective.hasCancelledLegs &&
+                            effective.effectiveOdd !== item.totalOdd && (
+                              <span className="font-mono text-slate-400 dark:text-slate-500 line-through ml-1">
+                                {item.totalOdd.toFixed(2)}
+                              </span>
+                            )}
                           {item.source === 'image' && (
                             <>
                               {' '}
@@ -908,7 +921,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                 ? 'text-rose-700 dark:text-rose-400'
                                 : item.status === 'cashed_out'
                                   ? 'text-sky-700 dark:text-sky-400'
-                                  : 'text-amber-700 dark:text-amber-400'
+                                  : item.status === 'cancelled'
+                                    ? 'text-slate-600 dark:text-slate-300'
+                                    : 'text-amber-700 dark:text-amber-400'
                           }`}
                         >
                           {item.status === 'won' ? (
@@ -917,6 +932,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             <XCircle className="w-4 h-4 shrink-0" />
                           ) : item.status === 'cashed_out' ? (
                             <Wallet className="w-4 h-4 shrink-0" />
+                          ) : item.status === 'cancelled' ? (
+                            <Ban className="w-4 h-4 shrink-0" />
                           ) : (
                             <Clock className="w-4 h-4 shrink-0" />
                           )}
@@ -927,7 +944,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                 ? 'Perda'
                                 : item.status === 'cashed_out'
                                   ? 'Cash-Out'
-                                  : 'Pendente'}
+                                  : item.status === 'cancelled'
+                                    ? 'Cancelada'
+                                    : 'Pendente'}
                           </span>
                         </span>
                       </div>
@@ -947,13 +966,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           {item.status === 'cashed_out'
                             ? 'Valor recebido (Cash-Out)'
-                            : 'Retorno alvo'}
+                            : item.status === 'cancelled'
+                              ? 'Reembolso (Adiada)'
+                              : effective.hasCancelledLegs
+                                ? 'Retorno ajustado'
+                                : 'Retorno alvo'}
                         </div>
                         <div className="font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5">
                           {formatBrlCurrency(
                             item.status === 'cashed_out'
                               ? (item.cashedOutAmount ?? 0)
-                              : item.potentialReturn
+                              : effective.effectivePotentialReturn
                           )}
                         </div>
                       </div>
@@ -974,9 +997,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         >
                           {item.status === 'pending'
                             ? 'Em aberto'
-                            : `${netValue >= 0 ? '+' : '-'}${formatBrlCurrency(
-                                Math.abs(netValue)
-                              )}`}
+                            : item.status === 'cancelled'
+                              ? 'Anulada (R$ 0,00)'
+                              : `${netValue >= 0 ? '+' : '-'}${formatBrlCurrency(
+                                  Math.abs(netValue)
+                                )}`}
                         </div>
                       </div>
                     </div>
@@ -1069,12 +1094,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     {/* Legs Breakdown */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                       {item.legs.map((leg, legIdx) => {
-                        const isLive = leg.liveScore?.state === 'in';
+                        const isLegCancelled =
+                          leg.status === 'cancelled' ||
+                          leg.liveScore?.state === 'cancelled' ||
+                          isCancelledStatusDetail(leg.liveScore?.statusDetail);
+                        const isLive =
+                          !isLegCancelled && leg.liveScore?.state === 'in';
                         const isPost =
-                          leg.liveScore?.state === 'post' ||
-                          leg.actualScore !== undefined;
-                        const displayScore =
-                          isLive && leg.liveScore
+                          !isLegCancelled &&
+                          (leg.liveScore?.state === 'post' ||
+                            leg.actualScore !== undefined);
+                        const displayScore = isLegCancelled
+                          ? null
+                          : isLive && leg.liveScore
                             ? {
                                 homeGoals: leg.liveScore.homeGoals,
                                 awayGoals: leg.liveScore.awayGoals,
@@ -1092,21 +1124,25 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                 : null;
 
                         const liveSignal = getLiveLegPartialSignal(leg);
-                        const statusLabel = isLive
-                          ? leg.liveScore?.statusDetail || 'Em andamento'
-                          : isPost
-                            ? leg.liveScore?.statusDetail ||
-                              leg.actualScore?.statusDetail ||
-                              'Finalizado'
-                            : leg.liveScore?.statusDetail || leg.dateLabel;
+                        const statusLabel = isLegCancelled
+                          ? leg.liveScore?.statusDetail || 'Cancelada (Adiado)'
+                          : isLive
+                            ? leg.liveScore?.statusDetail || 'Em andamento'
+                            : isPost
+                              ? leg.liveScore?.statusDetail ||
+                                leg.actualScore?.statusDetail ||
+                                'Finalizado'
+                              : leg.liveScore?.statusDetail || leg.dateLabel;
 
                         return (
                           <div
                             key={`${item.id}-${legIdx}`}
                             className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 ${
-                              isLive
-                                ? 'border-rose-200 dark:border-rose-900/70 bg-rose-50/25 dark:bg-rose-950/15'
-                                : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40'
+                              isLegCancelled
+                                ? 'border-slate-300/90 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900/70'
+                                : isLive
+                                  ? 'border-rose-200 dark:border-rose-900/70 bg-rose-50/25 dark:bg-rose-950/15'
+                                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40'
                             }`}
                           >
                             <div className="min-w-0 space-y-2">
@@ -1123,7 +1159,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                   </span>
                                 </span>
 
-                                {isLive ? (
+                                {isLegCancelled ? (
+                                  <span className="inline-flex items-center gap-1 font-bold text-slate-700 dark:text-slate-200 bg-slate-200/80 dark:bg-slate-800 px-2 py-0.5 rounded-md shrink-0 whitespace-nowrap">
+                                    <Ban className="w-3 h-3 shrink-0" />
+                                    <span>{statusLabel}</span>
+                                  </span>
+                                ) : isLive ? (
                                   <span className="inline-flex items-center gap-1.5 font-bold text-rose-600 dark:text-rose-400 shrink-0 tabular-nums whitespace-nowrap">
                                     <span
                                       className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse shrink-0"
@@ -1229,21 +1270,33 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                               </div>
 
                               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs tabular-nums">
-                                <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                                <span
+                                  className={`font-medium ${
+                                    isLegCancelled
+                                      ? 'text-slate-500 dark:text-slate-400 line-through'
+                                      : 'text-emerald-700 dark:text-emerald-400'
+                                  }`}
+                                >
                                   {leg.marketLabel}
                                   {leg.odd > 1 ? ` · Odd ${leg.odd.toFixed(2)}` : ''}
                                   {leg.probabilityPct > 0 ? ` (${leg.probabilityPct}%)` : ''}
                                 </span>
-                                {liveSignal && (
-                                  <span
-                                    className={`text-[11px] font-semibold ${
-                                      liveSignal.positive
-                                        ? 'text-emerald-700 dark:text-emerald-400'
-                                        : 'text-amber-700 dark:text-amber-400'
-                                    }`}
-                                  >
-                                    {liveSignal.label}
+                                {isLegCancelled ? (
+                                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                    Anulada · Odd 1.00
                                   </span>
+                                ) : (
+                                  liveSignal && (
+                                    <span
+                                      className={`text-[11px] font-semibold ${
+                                        liveSignal.positive
+                                          ? 'text-emerald-700 dark:text-emerald-400'
+                                          : 'text-amber-700 dark:text-amber-400'
+                                      }`}
+                                    >
+                                      {liveSignal.label}
+                                    </span>
+                                  )
                                 )}
                               </div>
                             </div>
@@ -1252,7 +1305,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             <div
                               role="group"
                               aria-label={`Resultado de ${leg.homeTeam} × ${leg.awayTeam}`}
-                              className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80"
+                              className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80"
                             >
                               <button
                                 type="button"
@@ -1279,6 +1332,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                 }`}
                               >
                                 Perda
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMultipleLegStatus(item.id, legIdx, 'cancelled')
+                                }
+                                className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  leg.status === 'cancelled'
+                                    ? 'bg-slate-600 text-white dark:bg-slate-500'
+                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                Cancelada
                               </button>
                               <button
                                 type="button"
@@ -1318,7 +1384,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           </span>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-2 min-[420px]:flex min-[420px]:flex-wrap items-center gap-1.5 w-full sm:w-auto flex-1">
+                        <div className="grid grid-cols-2 min-[480px]:flex min-[480px]:flex-wrap items-center gap-1.5 w-full sm:w-auto flex-1">
                           <button
                             type="button"
                             onClick={() => onResolveMultipleTip(item.id, 'won')}
@@ -1341,11 +1407,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           >
                             Marcar Perda
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => onResolveMultipleTip(item.id, 'cancelled')}
+                            className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center transition-colors whitespace-nowrap ${
+                              item.status === 'cancelled'
+                                ? 'border-slate-600 bg-slate-600 text-white'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            Marcar Cancelada
+                          </button>
                           {item.status !== 'pending' && (
                             <button
                               type="button"
                               onClick={() => onResolveMultipleTip(item.id, 'pending')}
-                              className="col-span-2 min-[420px]:col-span-1 min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 inline-flex items-center justify-center transition-colors whitespace-nowrap"
+                              className="col-span-2 min-[480px]:col-span-1 min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 inline-flex items-center justify-center transition-colors whitespace-nowrap"
                             >
                               Reabrir
                             </button>
@@ -1527,8 +1604,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
               {filteredAnalyses.map((item) => {
                 const isEditing = editingId === item.id;
-                const isLive = item.liveScore?.state === 'in';
-                const hasResult = item.actualScore !== undefined;
+                const isCancelled = isAnalysisCancelled(item);
+                const isLive = !isCancelled && item.liveScore?.state === 'in';
+                const hasResult = !isCancelled && item.actualScore !== undefined;
                 const isHit =
                   hasResult &&
                   item.actualScore &&
@@ -1547,8 +1625,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       )
                     : null;
 
-                const shownScore =
-                  isLive && item.liveScore
+                const shownScore = isCancelled
+                  ? null
+                  : isLive && item.liveScore
                     ? {
                         homeGoals: item.liveScore.homeGoals,
                         awayGoals: item.liveScore.awayGoals,
@@ -1573,7 +1652,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 ${
                       isLive
                         ? 'bg-white dark:bg-slate-900 border-rose-200 dark:border-rose-900/70'
-                        : 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800'
+                        : isCancelled
+                          ? 'bg-slate-50/70 dark:bg-slate-900/80 border-slate-300/90 dark:border-slate-700'
+                          : 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800'
                     }`}
                   >
                     <div className="space-y-3">
@@ -1589,7 +1670,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           </span>
                         </span>
 
-                        {isLive ? (
+                        {isCancelled ? (
+                          <span className="inline-flex items-center gap-1 font-bold text-slate-700 dark:text-slate-200 bg-slate-200/80 dark:bg-slate-800 px-2 py-0.5 rounded-md shrink-0 whitespace-nowrap">
+                            <Ban className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {item.liveScore?.statusDetail || 'Cancelada (Adiado)'}
+                            </span>
+                          </span>
+                        ) : isLive ? (
                           <span className="inline-flex items-center gap-1.5 font-bold text-rose-600 dark:text-rose-400 shrink-0 tabular-nums whitespace-nowrap">
                             <span
                               className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse shrink-0"

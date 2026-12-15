@@ -186,6 +186,9 @@ function detectStatusInText(text: string): MultipleLegStatus {
   if (/\b(perdida|perdido|perda|red|derrota|errou)\b/.test(norm)) {
     return 'lost';
   }
+  if (/\b(cancelada|cancelado|adiada|adiado|anulada|anulado|void|suspensa|suspenso|reembolsada)\b/.test(norm)) {
+    return 'cancelled';
+  }
   if (/\b(ganha|ganho|vencida|vencedora|green|acerto|acertou|paga)\b/.test(norm)) {
     return 'won';
   }
@@ -576,9 +579,18 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
   let status: MultipleTipStatus = detectStatusInText(footerText);
   if (status === 'pending') {
     if (legs.some((l) => l.status === 'lost')) status = 'lost';
-    else if (legs.every((l) => l.status === 'won')) status = 'won';
+    else if (legs.length > 0 && legs.every((l) => l.status === 'cancelled')) {
+      status = 'cancelled';
+    } else if (
+      legs.some((l) => l.status === 'won') &&
+      legs.every((l) => l.status === 'won' || l.status === 'cancelled')
+    ) {
+      status = 'won';
+    }
   } else if (status === 'won' && legs.every((l) => l.status === 'pending')) {
     for (const l of legs) l.status = 'won';
+  } else if (status === 'cancelled' && legs.every((l) => l.status === 'pending')) {
+    for (const l of legs) l.status = 'cancelled';
   }
 
   const distinctComps = Array.from(

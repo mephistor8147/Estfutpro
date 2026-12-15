@@ -539,11 +539,95 @@ function normalizeMarketText(str: string): string {
     .trim();
 }
 
+export function isCancelledStatusDetail(text?: string | null): boolean {
+  if (!text) return false;
+  return /\b(cancelad[oa]|adiad[oa]|suspens[oa]|interrompid[oa]|postponed|ppd|cancell?ed|abandoned|suspended|void|anulada|reembolsada|canc)\b/i.test(
+    text
+  );
+}
+
+export interface EffectiveMultipleMetrics {
+  hasCancelledLegs: boolean;
+  allCancelled: boolean;
+  effectiveOdd: number;
+  effectivePotentialReturn: number;
+  netBalance: number;
+}
+
+export function computeEffectiveMultipleMetrics(
+  item: MultipleHistoryItem
+): EffectiveMultipleMetrics {
+  const legs = item.legs || [];
+  const cancelledLegs = legs.filter((l) => l.status === 'cancelled');
+  const activeLegs = legs.filter((l) => l.status !== 'cancelled');
+  const hasCancelledLegs = cancelledLegs.length > 0;
+  const allCancelled =
+    item.status === 'cancelled' ||
+    (legs.length > 0 && cancelledLegs.length === legs.length);
+
+  if (allCancelled) {
+    return {
+      hasCancelledLegs: true,
+      allCancelled: true,
+      effectiveOdd: 1,
+      effectivePotentialReturn: item.stake,
+      netBalance: 0,
+    };
+  }
+
+  let effectiveOdd = item.totalOdd;
+  let effectivePotentialReturn = item.potentialReturn;
+
+  if (hasCancelledLegs && activeLegs.length > 0) {
+    const allActiveHaveExplicitOdd = activeLegs.every(
+      (l) => typeof l.odd === 'number' && l.odd >= 1.01
+    );
+    if (allActiveHaveExplicitOdd) {
+      effectiveOdd = Number(
+        Math.max(
+          1,
+          activeLegs.reduce((acc, l) => acc * l.odd, 1)
+        ).toFixed(2)
+      );
+    } else {
+      const cancelledProduct = cancelledLegs.reduce(
+        (acc, l) => acc * (typeof l.odd === 'number' && l.odd > 1.01 ? l.odd : 1),
+        1
+      );
+      effectiveOdd = Number(
+        Math.max(1, item.totalOdd / Math.max(1, cancelledProduct)).toFixed(2)
+      );
+    }
+    effectivePotentialReturn =
+      item.stake > 0 ? Number((item.stake * effectiveOdd).toFixed(2)) : 0;
+  }
+
+  const netBalance =
+    item.status === 'won'
+      ? effectivePotentialReturn - item.stake
+      : item.status === 'lost'
+        ? -item.stake
+        : item.status === 'cashed_out'
+          ? (item.cashedOutAmount ?? 0) - item.stake
+          : 0;
+
+  return {
+    hasCancelledLegs,
+    allCancelled: false,
+    effectiveOdd,
+    effectivePotentialReturn,
+    netBalance,
+  };
+}
+
 function computeLiveLegSurvivalProbability(
   leg: MultipleHistoryLeg,
   liveMatch?: DailyBetOddsMatch
 ): { prob: number; definitelyLost: boolean; definitelyWon: boolean } {
   if (leg.status === 'won') {
+    return { prob: 1, definitelyLost: false, definitelyWon: true };
+  }
+  if (leg.status === 'cancelled' || leg.liveScore?.state === 'cancelled') {
     return { prob: 1, definitelyLost: false, definitelyWon: true };
   }
   if (leg.status === 'lost') {
@@ -716,11 +800,29 @@ export function evaluateSlipCashOut(
       reason:
         slip.status === 'cashed_out'
           ? 'Bilhete encerrado via Cash-Out'
-          : slip.status === 'won'
-            ? 'Bilhete já vencedor'
-            : slip.status === 'lost'
-              ? 'Bilhete encerrado como perda'
-              : 'Stake inválida para Cash-Out',
+          : slip.status === 'cancelled'
+            ? 'Bilhete cancelado (partida adiada)'
+            : slip.status === 'won'
+              ? 'Bilhete já vencedor'
+              : slip.status === 'lost'
+                ? 'Bilhete encerrado como perda'
+                : 'Stake inválida para Cash-Out',
+    };
+  }
+
+  if (
+    slip.legs.every(
+      (l) => l.status === 'cancelled' || l.liveScore?.state === 'cancelled'
+    )
+  ) {
+    return {
+      eligible: false,
+      cashOutAmount: 0,
+      liveWinProbPct: 0,
+      profitDelta: 0,
+      isProfit: false,
+      hasLiveLeg: false,
+      reason: 'Cash-Out indisponível · jogo(s) cancelado(s)/adiado(s)',
     };
   }
 
@@ -766,11 +868,12 @@ export function evaluateSlipCashOut(
     totalProb = Math.max(totalProb, slip.combinedProbabilityPct / 100);
   }
 
+  const effectiveMetrics = computeEffectiveMultipleMetrics(slip);
   const liveWinProbPct = Math.min(98, Math.max(1, Math.round(totalProb * 100)));
   const potentialReturn =
-    slip.potentialReturn > 0
-      ? slip.potentialReturn
-      : Number((slip.stake * slip.totalOdd).toFixed(2));
+    effectiveMetrics.effectivePotentialReturn > 0
+      ? effectiveMetrics.effectivePotentialReturn
+      : Number((slip.stake * effectiveMetrics.effectiveOdd).toFixed(2));
 
   // Sportsbook Cash-Out formula: fair value discounted by house cash-out margin (92% when live, 90% pre-match)
   const houseFactor = hasLiveLeg ? 0.92 : 0.9;

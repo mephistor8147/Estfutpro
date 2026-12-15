@@ -979,7 +979,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                 ? 'text-rose-600 dark:text-rose-400'
                                 : slip.status === 'cashed_out'
                                   ? 'text-sky-700 dark:text-sky-400'
-                                  : 'text-amber-600 dark:text-amber-400'
+                                  : slip.status === 'cancelled'
+                                    ? 'text-slate-600 dark:text-slate-300'
+                                    : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
                           {slip.status === 'won'
@@ -988,7 +990,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                               ? 'Perdida'
                               : slip.status === 'cashed_out'
                                 ? 'Cash-Out'
-                                : 'Pendente'}
+                                : slip.status === 'cancelled'
+                                  ? 'Cancelada'
+                                  : 'Pendente'}
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">

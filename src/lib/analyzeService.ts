@@ -1773,7 +1773,7 @@ export async function checkMultipleResultsService(
 interface GeminiWebScoreItem {
   key: string;
   found: boolean;
-  state: 'pre' | 'in' | 'post';
+  state: 'pre' | 'in' | 'post' | 'cancelled';
   homeGoals: number | null;
   awayGoals: number | null;
   clock?: string | null;
@@ -1807,21 +1807,23 @@ async function fetchMissingLiveScoresViaWebSearch(
       .join('\n');
 
     const prompt = `Data/hora atual: ${todayBr}.
-Pesquise na web (Google Search) o placar ao vivo ou placar final mais recente para cada jogo abaixo:
+Pesquise na web (Google Search) o placar ao vivo, placar final mais recente ou status de adiamento/cancelamento para cada jogo abaixo:
 ${listText}
 
-REGRA ESTRITA: Nunca invente placares ou minutos. Se não encontrar confirmação real na web para um jogo, retorne "found": false.
+REGRA ESTRITA: Nunca invente placares ou minutos.
+Se uma partida foi adiada, cancelada, suspensa ou interrompida, retorne "found": true, "state": "cancelled", "homeGoals": null, "awayGoals": null, "clock": "CANC" e "statusDetail": "Cancelada (Adiado)" (ou o motivo real).
+Se não encontrar confirmação real na web para um jogo, retorne "found": false.
 Retorne EXCLUSIVAMENTE um JSON válido neste formato:
 {
   "matches": [
     {
       "key": "string",
       "found": true,
-      "state": "in" | "post" | "pre",
+      "state": "in" | "post" | "pre" | "cancelled",
       "homeGoals": 0,
       "awayGoals": 0,
-      "clock": "67'" | "INT" | "FIM" | null,
-      "statusDetail": "2ºT · 67'" | "Intervalo" | "Finalizado" | "Hoje · 21:00"
+      "clock": "67'" | "INT" | "FIM" | "CANC" | null,
+      "statusDetail": "2ºT · 67'" | "Intervalo" | "Finalizado" | "Cancelada (Adiado)" | "Hoje · 21:00"
     }
   ]
 }`;
@@ -1846,18 +1848,33 @@ Retorne EXCLUSIVAMENTE um JSON válido neste formato:
       const orig = byKey.get(row.key);
       if (!orig) continue;
 
-      const state: MatchLiveState =
-        row.state === 'in' || row.state === 'post' ? row.state : 'pre';
+      const rawDetail = String(row.statusDetail || '').trim();
+      const rawClock = String(row.clock || '').trim();
+      const isCancelled =
+        String(row.state || '').toLowerCase() === 'cancelled' ||
+        /\b(adiad[oa]|cancelad[oa]|suspens[oa]|interrompid[oa]|postponed|ppd|cancell?ed|abandoned|suspended)\b/i.test(
+          `${rawDetail} ${rawClock}`
+        );
+
+      const state: MatchLiveState = isCancelled
+        ? 'cancelled'
+        : row.state === 'in' || row.state === 'post'
+          ? row.state
+          : 'pre';
       const completed = state === 'post';
       const hasScore =
+        !isCancelled &&
         (state === 'in' || state === 'post') &&
         typeof row.homeGoals === 'number' &&
         Number.isFinite(row.homeGoals) &&
         typeof row.awayGoals === 'number' &&
         Number.isFinite(row.awayGoals);
 
-      const marketStatus =
-        orig.marketLabel && completed && hasScore
+      const marketStatus: MultipleLegStatus | undefined = isCancelled
+        ? orig.marketLabel
+          ? 'cancelled'
+          : undefined
+        : orig.marketLabel && completed && hasScore
           ? evaluateMultipleMarketOutcome(
               orig.marketLabel,
               orig.homeTeam,
@@ -1867,6 +1884,14 @@ Retorne EXCLUSIVAMENTE um JSON válido neste formato:
             )
           : undefined;
 
+      const cancelledLabel = /suspens/i.test(rawDetail)
+        ? 'Cancelada (Suspenso)'
+        : /interromp|abandon/i.test(rawDetail)
+          ? 'Cancelada (Interrompido)'
+          : /adiad|postpon|ppd/i.test(rawDetail)
+            ? 'Cancelada (Adiado)'
+            : rawDetail || 'Partida cancelada';
+
       out.set(orig.key, {
         key: orig.key,
         found: true,
@@ -1874,10 +1899,11 @@ Retorne EXCLUSIVAMENTE um JSON válido neste formato:
         completed,
         homeGoals: hasScore ? row.homeGoals! : undefined,
         awayGoals: hasScore ? row.awayGoals! : undefined,
-        clock: row.clock || (completed ? 'FIM' : undefined),
-        statusDetail:
-          row.statusDetail ||
-          (completed ? 'Finalizado' : state === 'in' ? 'Ao vivo' : 'Agendado'),
+        clock: isCancelled ? 'CANC' : row.clock || (completed ? 'FIM' : undefined),
+        statusDetail: isCancelled
+          ? cancelledLabel
+          : row.statusDetail ||
+            (completed ? 'Finalizado' : state === 'in' ? 'Ao vivo' : 'Agendado'),
         eventId: orig.eventId,
         leagueSlug: orig.leagueSlug,
         sourceLabel: 'Busca Web',
@@ -2012,7 +2038,7 @@ const betSlipExtractionSchema = {
     status: {
       type: Type.STRING,
       description:
-        'Status geral do bilhete: "won" se ganho/green/vencido, "lost" se perdido/red, ou "pending" se em aberto/ao vivo/não resolvido.',
+        'Status geral do bilhete: "won" se ganho/green/vencido, "lost" se perdido/red, "cancelled" se anulado/cancelado/adiado, ou "pending" se em aberto/ao vivo/não resolvido.',
     },
     notes: {
       type: Type.STRING,
@@ -2055,7 +2081,7 @@ const betSlipExtractionSchema = {
           status: {
             type: Type.STRING,
             description:
-              'Status individual do jogo: "won" se acertou/verde/check, "lost" se errou/vermelho/X, ou "pending" se ainda não encerrado.',
+              'Status individual do jogo: "won" se acertou/verde/check, "lost" se errou/vermelho/X, "cancelled" se partida adiada/cancelada/anulada, ou "pending" se ainda não encerrado.',
           },
         },
         required: ['homeTeam', 'awayTeam', 'marketLabel'],
@@ -2072,6 +2098,21 @@ function sanitizeLegStatus(raw: unknown): MultipleLegStatus {
   }
   if (s === 'lost' || s === 'loss' || s === 'red' || s === 'perdida' || s === 'perda') {
     return 'lost';
+  }
+  if (
+    s === 'cancelled' ||
+    s === 'canceled' ||
+    s === 'cancelada' ||
+    s === 'cancelado' ||
+    s === 'adiada' ||
+    s === 'adiado' ||
+    s === 'void' ||
+    s === 'anulada' ||
+    s === 'anulado' ||
+    s === 'postponed' ||
+    s === 'reembolsada'
+  ) {
+    return 'cancelled';
   }
   return 'pending';
 }
@@ -2312,9 +2353,18 @@ REGRAS ESTRITAS:
   let status: MultipleTipStatus = sanitizeLegStatus(parsed?.status);
   if (status === 'pending') {
     if (enrichedLegs.some((l) => l.status === 'lost')) status = 'lost';
-    else if (enrichedLegs.every((l) => l.status === 'won')) status = 'won';
+    else if (enrichedLegs.length > 0 && enrichedLegs.every((l) => l.status === 'cancelled')) {
+      status = 'cancelled';
+    } else if (
+      enrichedLegs.some((l) => l.status === 'won') &&
+      enrichedLegs.every((l) => l.status === 'won' || l.status === 'cancelled')
+    ) {
+      status = 'won';
+    }
   } else if (status === 'won' && enrichedLegs.every((l) => l.status === 'pending')) {
     for (const l of enrichedLegs) l.status = 'won';
+  } else if (status === 'cancelled' && enrichedLegs.every((l) => l.status === 'pending')) {
+    for (const l of enrichedLegs) l.status = 'cancelled';
   }
 
   // Pick a clean slip header competition/title

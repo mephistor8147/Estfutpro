@@ -1650,7 +1650,15 @@ export default function App() {
 
   const deriveTipStatus = (legs: { status: MultipleLegStatus }[]): MultipleTipStatus => {
     if (legs.some((l) => l.status === 'lost')) return 'lost';
-    if (legs.length > 0 && legs.every((l) => l.status === 'won')) return 'won';
+    if (legs.length > 0 && legs.every((l) => l.status === 'cancelled')) {
+      return 'cancelled';
+    }
+    if (
+      legs.some((l) => l.status === 'won') &&
+      legs.every((l) => l.status === 'won' || l.status === 'cancelled')
+    ) {
+      return 'won';
+    }
     return 'pending';
   };
 
@@ -1719,12 +1727,17 @@ export default function App() {
       const nextLegs =
         status === 'won'
           ? current.legs.map((leg) => ({ ...leg, status: 'won' as MultipleLegStatus }))
-          : status === 'pending'
+          : status === 'cancelled'
             ? current.legs.map((leg) => ({
                 ...leg,
-                status: 'pending' as MultipleLegStatus,
+                status: 'cancelled' as MultipleLegStatus,
               }))
-            : current.legs;
+            : status === 'pending'
+              ? current.legs.map((leg) => ({
+                  ...leg,
+                  status: 'pending' as MultipleLegStatus,
+                }))
+              : current.legs;
       nextSyncPayload = {
         legs: nextLegs,
         status,
@@ -1738,12 +1751,17 @@ export default function App() {
         const nextLegs =
           status === 'won'
             ? item.legs.map((leg) => ({ ...leg, status: 'won' as MultipleLegStatus }))
-            : status === 'pending'
+            : status === 'cancelled'
               ? item.legs.map((leg) => ({
                   ...leg,
-                  status: 'pending' as MultipleLegStatus,
+                  status: 'cancelled' as MultipleLegStatus,
                 }))
-              : item.legs;
+              : status === 'pending'
+                ? item.legs.map((leg) => ({
+                    ...leg,
+                    status: 'pending' as MultipleLegStatus,
+                  }))
+                : item.legs;
         return {
           ...item,
           legs: nextLegs,
@@ -1789,9 +1807,11 @@ export default function App() {
         if (item.status === 'cashed_out') continue;
         item.legs.forEach((leg, legIdx) => {
           const isPostDone =
-            leg.liveScore?.state === 'post' &&
-            leg.actualScore !== undefined &&
-            leg.status !== 'pending';
+            (leg.liveScore?.state === 'post' &&
+              leg.actualScore !== undefined &&
+              leg.status !== 'pending') ||
+            leg.status === 'cancelled' ||
+            leg.liveScore?.state === 'cancelled';
           if (!forceRefresh && isPostDone) return;
           queries.push({
             key: `mul:${item.id}:${legIdx}`,
@@ -1808,7 +1828,8 @@ export default function App() {
 
       for (const item of historyRef.current) {
         const isPostDone =
-          item.liveScore?.state === 'post' && item.actualScore !== undefined;
+          (item.liveScore?.state === 'post' && item.actualScore !== undefined) ||
+          item.liveScore?.state === 'cancelled';
         if (!forceRefresh && isPostDone) return;
         queries.push({
           key: `ana:${item.id}`,
@@ -1824,7 +1845,7 @@ export default function App() {
       if (queries.length === 0) {
         if (!silent) {
           setMultipleCheckMessage(
-            'Todos os jogos salvos no histórico já estão com placar finalizado.'
+            'Todos os jogos salvos no histórico já estão com placar ou status finalizado.'
           );
         }
         return;
@@ -1857,6 +1878,7 @@ export default function App() {
 
         let liveCount = 0;
         let finishedCount = 0;
+        let cancelledCount = 0;
         let foundCount = 0;
 
         for (const r of results) {
@@ -1864,6 +1886,7 @@ export default function App() {
           foundCount += 1;
           if (r.state === 'in') liveCount += 1;
           else if (r.state === 'post') finishedCount += 1;
+          else if (r.state === 'cancelled') cancelledCount += 1;
         }
 
         const updatedMultiplesToSync: MultipleHistoryItem[] = [];
@@ -1898,9 +1921,12 @@ export default function App() {
                 });
               }
 
+              const isCancelledMatch =
+                match.state === 'cancelled' || match.marketStatus === 'cancelled';
+
               const nextLiveScore: LiveMatchScore = {
-                homeGoals: hasNumericScore ? match.homeGoals! : 0,
-                awayGoals: hasNumericScore ? match.awayGoals! : 0,
+                homeGoals: !isCancelledMatch && hasNumericScore ? match.homeGoals! : 0,
+                awayGoals: !isCancelledMatch && hasNumericScore ? match.awayGoals! : 0,
                 state: match.state,
                 clock: match.clock,
                 statusDetail: match.statusDetail,
@@ -1911,8 +1937,9 @@ export default function App() {
               };
 
               changed = true;
-              const nextActual =
-                match.completed && hasNumericScore
+              const nextActual = isCancelledMatch
+                ? undefined
+                : match.completed && hasNumericScore
                   ? {
                       homeGoals: match.homeGoals!,
                       awayGoals: match.awayGoals!,
@@ -1921,11 +1948,13 @@ export default function App() {
                   : leg.actualScore;
 
               const nextLegStatus: MultipleLegStatus =
-                match.completed &&
-                leg.status === 'pending' &&
-                match.marketStatus
-                  ? match.marketStatus
-                  : leg.status;
+                leg.status === 'pending' && isCancelledMatch
+                  ? 'cancelled'
+                  : match.completed &&
+                      leg.status === 'pending' &&
+                      match.marketStatus
+                    ? match.marketStatus
+                    : leg.status;
 
               return {
                 ...leg,
@@ -1941,12 +1970,25 @@ export default function App() {
             const nextStatus = deriveTipStatus(nextLegs);
             if (
               item.status === 'pending' &&
-              (nextStatus === 'won' || nextStatus === 'lost') &&
+              (nextStatus === 'won' ||
+                nextStatus === 'lost' ||
+                nextStatus === 'cancelled') &&
               settingsRef.current.notifications.notifyBetResolved
             ) {
               notifiedMessages.push({
-                title: nextStatus === 'won' ? 'Bilhete ganho!' : 'Bilhete encerrado',
-                message: `${item.competition} (${nextStatus === 'won' ? 'Ganha' : 'Perdida'})`,
+                title:
+                  nextStatus === 'won'
+                    ? 'Bilhete ganho!'
+                    : nextStatus === 'cancelled'
+                      ? 'Bilhete cancelado'
+                      : 'Bilhete encerrado',
+                message: `${item.competition} (${
+                  nextStatus === 'won'
+                    ? 'Ganha'
+                    : nextStatus === 'cancelled'
+                      ? 'Adiada / Cancelada'
+                      : 'Perdida'
+                })`,
                 category: 'bet',
               });
             }
@@ -1956,7 +1998,7 @@ export default function App() {
               status: nextStatus,
               resolvedAt:
                 nextStatus === 'pending'
-                  ? item.resolvedAt
+                  ? undefined
                   : item.resolvedAt || new Date().toISOString(),
             };
             updatedMultiplesToSync.push(updatedItem);
@@ -1988,9 +2030,11 @@ export default function App() {
               });
             }
 
+            const isCancelledMatch = match.state === 'cancelled';
+
             const nextLiveScore: LiveMatchScore = {
-              homeGoals: hasNumericScore ? match.homeGoals! : 0,
-              awayGoals: hasNumericScore ? match.awayGoals! : 0,
+              homeGoals: !isCancelledMatch && hasNumericScore ? match.homeGoals! : 0,
+              awayGoals: !isCancelledMatch && hasNumericScore ? match.awayGoals! : 0,
               state: match.state,
               clock: match.clock,
               statusDetail: match.statusDetail,
@@ -2000,8 +2044,9 @@ export default function App() {
               leagueSlug: match.leagueSlug || item.liveScore?.leagueSlug,
             };
 
-            const nextActual =
-              !item.actualScore && match.completed && hasNumericScore
+            const nextActual = isCancelledMatch
+              ? item.actualScore
+              : !item.actualScore && match.completed && hasNumericScore
                 ? {
                     homeGoals: match.homeGoals!,
                     awayGoals: match.awayGoals!,
@@ -2047,23 +2092,32 @@ export default function App() {
         setLiveScoresUpdatedAt(json.checkedAt || new Date().toISOString());
 
         if (!silent) {
-          if (liveCount > 0 && finishedCount > 0) {
-            setMultipleCheckMessage(
-              `${liveCount} ${liveCount === 1 ? 'jogo ao vivo' : 'jogos ao vivo'} e ${finishedCount} ${
-                finishedCount === 1 ? 'finalizado atualizado' : 'finalizados atualizados'
-              } com dados da web.`
+          const summaryParts: string[] = [];
+          if (liveCount > 0) {
+            summaryParts.push(
+              `${liveCount} ${liveCount === 1 ? 'jogo ao vivo' : 'jogos ao vivo'}`
             );
-          } else if (liveCount > 0) {
-            setMultipleCheckMessage(
-              `${liveCount} ${
-                liveCount === 1 ? 'jogo ao vivo atualizado' : 'jogos ao vivo atualizados'
-              } em tempo real pela web.`
-            );
-          } else if (finishedCount > 0) {
-            setMultipleCheckMessage(
+          }
+          if (finishedCount > 0) {
+            summaryParts.push(
               `${finishedCount} ${
-                finishedCount === 1 ? 'jogo finalizado atualizado' : 'jogos finalizados atualizados'
-              } com placar oficial.`
+                finishedCount === 1 ? 'finalizado' : 'finalizados'
+              }`
+            );
+          }
+          if (cancelledCount > 0) {
+            summaryParts.push(
+              `${cancelledCount} ${
+                cancelledCount === 1
+                  ? 'partida cancelada (adiada)'
+                  : 'partidas canceladas (adiadas)'
+              }`
+            );
+          }
+
+          if (summaryParts.length > 0) {
+            setMultipleCheckMessage(
+              `Atualizado com dados da web: ${summaryParts.join(' · ')}.`
             );
           } else if (foundCount > 0) {
             setMultipleCheckMessage(
@@ -2073,7 +2127,7 @@ export default function App() {
             );
           } else {
             setMultipleCheckMessage(
-              'Nenhum placar ao vivo ou encerrado localizado na web para os jogos pendentes no momento.'
+              'Nenhum placar ao vivo, encerrado ou adiado localizado na web no momento.'
             );
           }
         }
@@ -2109,13 +2163,17 @@ export default function App() {
         m.legs.some(
           (l) =>
             l.liveScore?.state === 'in' ||
-            (l.status === 'pending' && l.liveScore?.state !== 'post')
+            (l.status === 'pending' &&
+              l.liveScore?.state !== 'post' &&
+              l.liveScore?.state !== 'cancelled')
         )
       );
       const hasTrackableAnalysis = historyRef.current.some(
         (h) =>
           h.liveScore?.state === 'in' ||
-          (!h.actualScore && h.liveScore?.state !== 'post')
+          (!h.actualScore &&
+            h.liveScore?.state !== 'post' &&
+            h.liveScore?.state !== 'cancelled')
       );
       if (hasTrackableMultiple || hasTrackableAnalysis) {
         refreshHistoryLiveScores({

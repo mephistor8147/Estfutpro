@@ -290,7 +290,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "won", "lost", "cashed_out"],
+          "enum": ["pending", "won", "lost", "cashed_out", "cancelled"],
           "description": "Status consolidado do bilhete.",
           "maxLength": 20
         },

@@ -444,7 +444,13 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
 
       if (patch.status !== undefined) {
         if (next.some((l) => l.status === 'lost')) setSlipStatus('lost');
-        else if (next.length > 0 && next.every((l) => l.status === 'won'))
+        else if (next.length > 0 && next.every((l) => l.status === 'cancelled'))
+          setSlipStatus('cancelled');
+        else if (
+          next.length > 0 &&
+          next.some((l) => l.status === 'won') &&
+          next.every((l) => l.status === 'won' || l.status === 'cancelled')
+        )
           setSlipStatus('won');
         else setSlipStatus('pending');
       }
@@ -896,13 +902,14 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
                 <div
                   role="group"
                   aria-label="Status geral do bilhete"
-                  className="grid grid-cols-3 gap-1.5 w-full sm:w-auto"
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full sm:w-auto"
                 >
                   {(
                     [
                       { id: 'pending', label: 'Pendente' },
                       { id: 'won', label: 'Acerto' },
                       { id: 'lost', label: 'Perda' },
+                      { id: 'cancelled', label: 'Cancelada' },
                     ] as const
                   ).map((st) => (
                     <button
@@ -915,7 +922,9 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
                             ? 'bg-emerald-700 text-white'
                             : st.id === 'lost'
                               ? 'bg-rose-700 text-white'
-                              : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                              : st.id === 'cancelled'
+                                ? 'bg-slate-600 text-white'
+                                : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                       }`}
                     >
@@ -1063,12 +1072,13 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
                       />
                     </div>
 
-                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1">
                       {(
                         [
                           { id: 'pending', label: 'Pendente' },
                           { id: 'won', label: 'Acerto' },
                           { id: 'lost', label: 'Perda' },
+                          { id: 'cancelled', label: 'Cancelada' },
                         ] as const
                       ).map((st) => (
                         <button
@@ -1081,7 +1091,9 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
                                 ? 'bg-emerald-700 text-white'
                                 : st.id === 'lost'
                                   ? 'bg-rose-700 text-white'
-                                  : 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900'
+                                  : st.id === 'cancelled'
+                                    ? 'bg-slate-600 text-white'
+                                    : 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900'
                               : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                           }`}
                         >

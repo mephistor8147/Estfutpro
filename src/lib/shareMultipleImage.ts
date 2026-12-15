@@ -7,6 +7,7 @@ import type {
   SuperSameGameCombo,
   SuperTipMarketCategory,
 } from '../types/football';
+import { computeEffectiveMultipleMetrics } from './sportsbookEngine';
 
 export interface MultipleImagePayload {
   tip: SerieAMultipleTip;
@@ -862,10 +863,22 @@ function resolveMultipleLegScore(leg: MultipleHistoryLeg): {
   awayGoals: number;
   isLive: boolean;
   isPost: boolean;
+  isCancelled: boolean;
   statusLabel: string;
 } {
+  const isCancelled =
+    leg.status === 'cancelled' || leg.liveScore?.state === 'cancelled';
+  if (isCancelled) {
+    return {
+      homeGoals: 0,
+      awayGoals: 0,
+      isLive: false,
+      isPost: false,
+      isCancelled: true,
+      statusLabel: leg.liveScore?.statusDetail || 'Cancelada (Adiado)',
+    };
+  }
   const isLive = leg.liveScore?.state === 'in';
-  const isPost = leg.liveScore?.state === 'post' || leg.actualScore !== undefined;
 
   if (isLive && leg.liveScore) {
     return {
@@ -873,6 +886,7 @@ function resolveMultipleLegScore(leg: MultipleHistoryLeg): {
       awayGoals: leg.liveScore.awayGoals,
       isLive: true,
       isPost: false,
+      isCancelled: false,
       statusLabel: leg.liveScore.statusDetail || 'Ao vivo',
     };
   }
@@ -882,6 +896,7 @@ function resolveMultipleLegScore(leg: MultipleHistoryLeg): {
       awayGoals: leg.actualScore.awayGoals,
       isLive: false,
       isPost: true,
+      isCancelled: false,
       statusLabel: leg.liveScore?.statusDetail || leg.actualScore.statusDetail || 'Finalizado',
     };
   }
@@ -891,6 +906,7 @@ function resolveMultipleLegScore(leg: MultipleHistoryLeg): {
       awayGoals: leg.liveScore.awayGoals,
       isLive: false,
       isPost: true,
+      isCancelled: false,
       statusLabel: leg.liveScore.statusDetail || 'Finalizado',
     };
   }
@@ -899,11 +915,15 @@ function resolveMultipleLegScore(leg: MultipleHistoryLeg): {
     awayGoals: 0,
     isLive: false,
     isPost: false,
+    isCancelled: false,
     statusLabel: leg.liveScore?.statusDetail || leg.dateLabel,
   };
 }
 
 function hasLegDisplayedScore(leg: MultipleHistoryLeg): boolean {
+  if (leg.status === 'cancelled' || leg.liveScore?.state === 'cancelled') {
+    return false;
+  }
   return (
     leg.liveScore?.state === 'in' ||
     leg.liveScore?.state === 'post' ||
@@ -921,21 +941,19 @@ export function buildMultipleResultWhatsappText(
         ? 'PERDA'
         : item.status === 'cashed_out'
           ? 'CASH-OUT'
-          : 'EM ANDAMENTO';
+          : item.status === 'cancelled'
+            ? 'CANCELADA'
+            : 'EM ANDAMENTO';
 
-  const netValue =
-    item.status === 'won'
-      ? item.potentialReturn - item.stake
-      : item.status === 'lost'
-        ? -item.stake
-        : item.status === 'cashed_out'
-          ? (item.cashedOutAmount ?? 0) - item.stake
-          : 0;
+  const effective = computeEffectiveMultipleMetrics(item);
+  const netValue = effective.netBalance;
 
   const netStr =
     item.status === 'pending'
       ? 'Em aberto'
-      : `${netValue >= 0 ? '+' : '-'}${formatBrlCurrency(Math.abs(netValue))}`;
+      : item.status === 'cancelled'
+        ? 'Anulada (R$ 0,00)'
+        : `${netValue >= 0 ? '+' : '-'}${formatBrlCurrency(Math.abs(netValue))}`;
 
   const stakeLabel = item.source === 'image' ? 'Valor apostado' : 'Valor simulado';
 
@@ -946,8 +964,19 @@ export function buildMultipleResultWhatsappText(
       ? ` · Placar: *${scoreInfo.homeGoals} × ${scoreInfo.awayGoals}* (${scoreInfo.statusLabel})`
       : ` · ${scoreInfo.statusLabel}`;
     const legStatusStr =
-      leg.status === 'won' ? 'Acerto' : leg.status === 'lost' ? 'Perda' : 'Pendente';
-    const oddPart = leg.odd > 1 ? ` · Odd ${leg.odd.toFixed(2)}` : '';
+      leg.status === 'won'
+        ? 'Acerto'
+        : leg.status === 'lost'
+          ? 'Perda'
+          : leg.status === 'cancelled'
+            ? 'Cancelada (Odd 1.00)'
+            : 'Pendente';
+    const oddPart =
+      leg.status === 'cancelled'
+        ? ' · Odd 1.00'
+        : leg.odd > 1
+          ? ` · Odd ${leg.odd.toFixed(2)}`
+          : '';
     const probPart = leg.probabilityPct > 0 ? ` (${leg.probabilityPct}%)` : '';
     return `${idx + 1}. *${leg.homeTeam} × ${leg.awayTeam}*${scoreStr}\n   ${leg.marketLabel}${oddPart}${probPart} · [${legStatusStr}]`;
   });
@@ -957,9 +986,15 @@ export function buildMultipleResultWhatsappText(
     ``,
     ...legLines,
     ``,
-    `Odd total: *${item.totalOdd.toFixed(2)}*`,
+    `${effective.hasCancelledLegs ? 'Odd ajustada' : 'Odd total'}: *${effective.effectiveOdd.toFixed(2)}*`,
     `${stakeLabel}: *${formatBrlCurrency(item.stake)}*`,
-    `Retorno alvo: *${formatBrlCurrency(item.potentialReturn)}*`,
+    `${
+      item.status === 'cancelled'
+        ? 'Reembolso'
+        : effective.hasCancelledLegs
+          ? 'Retorno ajustado'
+          : 'Retorno alvo'
+    }: *${formatBrlCurrency(effective.effectivePotentialReturn)}*`,
     `Resultado líquido: *${netStr}*`,
   ];
 
@@ -1028,14 +1063,23 @@ export async function generateMultipleResultPng(
               glow: 'rgba(56, 189, 248, 0.22)',
               sumStart: 'rgba(12, 74, 110, 0.48)',
             }
-          : {
-              label: 'EM ANDAMENTO',
-              hex: '#FBBF24',
-              pillBg: 'rgba(245, 158, 11, 0.18)',
-              pillBorder: 'rgba(251, 191, 36, 0.55)',
-              glow: 'rgba(245, 158, 11, 0.2)',
-              sumStart: 'rgba(120, 53, 15, 0.42)',
-            };
+          : item.status === 'cancelled'
+            ? {
+                label: 'CANCELADA',
+                hex: '#CBD5E1',
+                pillBg: 'rgba(148, 163, 184, 0.18)',
+                pillBorder: 'rgba(148, 163, 184, 0.5)',
+                glow: 'rgba(148, 163, 184, 0.16)',
+                sumStart: 'rgba(51, 65, 85, 0.5)',
+              }
+            : {
+                label: 'EM ANDAMENTO',
+                hex: '#FBBF24',
+                pillBg: 'rgba(245, 158, 11, 0.18)',
+                pillBorder: 'rgba(251, 191, 36, 0.55)',
+                glow: 'rgba(245, 158, 11, 0.2)',
+                sumStart: 'rgba(120, 53, 15, 0.42)',
+              };
 
   // Background
   const bgGrad = ctx.createLinearGradient(0, 0, width, height);
@@ -1141,12 +1185,19 @@ export async function generateMultipleResultPng(
               bg: 'rgba(244, 63, 94, 0.16)',
               border: 'rgba(251, 113, 133, 0.45)',
             }
-          : {
-              label: 'PENDENTE',
-              color: '#CBD5E1',
-              bg: 'rgba(148, 163, 184, 0.14)',
-              border: 'rgba(148, 163, 184, 0.35)',
-            };
+          : leg.status === 'cancelled'
+            ? {
+                label: 'CANCELADA',
+                color: '#CBD5E1',
+                bg: 'rgba(148, 163, 184, 0.2)',
+                border: 'rgba(148, 163, 184, 0.48)',
+              }
+            : {
+                label: 'PENDENTE',
+                color: '#CBD5E1',
+                bg: 'rgba(148, 163, 184, 0.14)',
+                border: 'rgba(148, 163, 184, 0.35)',
+              };
 
     drawRoundedRect(ctx, paddingX, cardY, cardWidth, legCardHeight, 22);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
@@ -1289,20 +1340,38 @@ export async function generateMultipleResultPng(
   ctx.font = '700 40px "JetBrains Mono", monospace';
   ctx.fillText(formatBrlCurrency(item.stake), paddingX + 32, valueY);
 
-  ctx.fillStyle = '#CBD5E1';
-  ctx.font = '600 20px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.fillText('ODD TOTAL', paddingX + 32 + colWidth, metricY);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = '700 42px "JetBrains Mono", monospace';
-  ctx.fillText(item.totalOdd.toFixed(2), paddingX + 32 + colWidth, valueY);
+  const effective = computeEffectiveMultipleMetrics(item);
 
   ctx.fillStyle = '#CBD5E1';
   ctx.font = '600 20px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.fillText('RETORNO ALVO', paddingX + 32 + colWidth * 2, metricY);
+  ctx.fillText(
+    effective.hasCancelledLegs ? 'ODD AJUSTADA' : 'ODD TOTAL',
+    paddingX + 32 + colWidth,
+    metricY
+  );
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 42px "JetBrains Mono", monospace';
+  ctx.fillText(effective.effectiveOdd.toFixed(2), paddingX + 32 + colWidth, valueY);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '600 20px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.fillText(
+    item.status === 'cancelled'
+      ? 'REEMBOLSO'
+      : effective.hasCancelledLegs
+        ? 'RETORNO AJUSTADO'
+        : 'RETORNO ALVO',
+    paddingX + 32 + colWidth * 2,
+    metricY
+  );
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '700 40px "JetBrains Mono", monospace';
   ctx.fillText(
-    formatBrlCurrency(item.potentialReturn),
+    formatBrlCurrency(
+      item.status === 'cashed_out'
+        ? (item.cashedOutAmount ?? 0)
+        : effective.effectivePotentialReturn
+    ),
     paddingX + 32 + colWidth * 2,
     valueY
   );
@@ -1319,18 +1388,13 @@ export async function generateMultipleResultPng(
   ctx.font = '600 22px "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.fillText('RESULTADO LÍQUIDO', paddingX + 32, cursorY + 178);
 
-  const netValue =
-    item.status === 'won'
-      ? item.potentialReturn - item.stake
-      : item.status === 'lost'
-        ? -item.stake
-        : item.status === 'cashed_out'
-          ? (item.cashedOutAmount ?? 0) - item.stake
-          : 0;
+  const netValue = effective.netBalance;
   const netStr =
     item.status === 'pending'
       ? 'Em aberto'
-      : `${netValue >= 0 ? '+' : '-'}${formatBrlCurrency(Math.abs(netValue))}`;
+      : item.status === 'cancelled'
+        ? 'Anulada (R$ 0,00)'
+        : `${netValue >= 0 ? '+' : '-'}${formatBrlCurrency(Math.abs(netValue))}`;
 
   ctx.font = '700 38px "JetBrains Mono", monospace';
   const netW = ctx.measureText(netStr).width;
@@ -1391,8 +1455,9 @@ function getOutcomeCode(homeGoals: number, awayGoals: number): 'H' | 'D' | 'A' {
 export function buildAnalysisResultWhatsappText(
   item: PredictionHistoryItem
 ): string {
-  const isLive = item.liveScore?.state === 'in';
-  const hasResult = item.actualScore !== undefined;
+  const isCancelled = item.liveScore?.state === 'cancelled';
+  const isLive = !isCancelled && item.liveScore?.state === 'in';
+  const hasResult = !isCancelled && item.actualScore !== undefined;
   const favCode = getAnalysisFavoriteOutcome(item);
   const favLabel =
     favCode === 'H'
@@ -1404,7 +1469,10 @@ export function buildAnalysisResultWhatsappText(
   let scoreLine = 'Placar: *Aguardando início / registro*';
   let verdictLine = `Tendência principal: *${favLabel}*`;
 
-  if (isLive && item.liveScore) {
+  if (isCancelled) {
+    scoreLine = `Status: *${item.liveScore?.statusDetail || 'Cancelada (Adiado)'}*`;
+    verdictLine = `Partida anulada/adiada — previsão mantida para referência (*${favLabel}*)`;
+  } else if (isLive && item.liveScore) {
     const partialHit =
       getOutcomeCode(item.liveScore.homeGoals, item.liveScore.awayGoals) ===
       favCode;
@@ -1441,8 +1509,9 @@ export async function generateAnalysisResultPng(
     }
   }
 
-  const isLive = item.liveScore?.state === 'in';
-  const hasResult = item.actualScore !== undefined;
+  const isCancelled = item.liveScore?.state === 'cancelled';
+  const isLive = !isCancelled && item.liveScore?.state === 'in';
+  const hasResult = !isCancelled && item.actualScore !== undefined;
   const favCode = getAnalysisFavoriteOutcome(item);
   const favLabel =
     favCode === 'H'
@@ -1462,43 +1531,54 @@ export async function generateAnalysisResultPng(
         favCode
       : false;
 
-  const statusTheme = isLive
+  const statusTheme = isCancelled
     ? {
-        label: 'AO VIVO',
-        hex: '#FB7185',
-        pillBg: 'rgba(244, 63, 94, 0.18)',
-        pillBorder: 'rgba(251, 113, 133, 0.55)',
-        glow: 'rgba(244, 63, 94, 0.22)',
-        verdictText: livePartialHit
-          ? `Parcial favorável · Tendência: ${favLabel}`
-          : `Parcial divergindo · Tendência: ${favLabel}`,
+        label: 'CANCELADA',
+        hex: '#CBD5E1',
+        pillBg: 'rgba(148, 163, 184, 0.18)',
+        pillBorder: 'rgba(148, 163, 184, 0.5)',
+        glow: 'rgba(148, 163, 184, 0.16)',
+        verdictText: `${
+          item.liveScore?.statusDetail || 'Partida cancelada (Adiada)'
+        } · Tendência: ${favLabel}`,
       }
-    : hasResult
-      ? isHit
-        ? {
-            label: 'ACERTO 1X2',
-            hex: '#34D399',
-            pillBg: 'rgba(16, 185, 129, 0.18)',
-            pillBorder: 'rgba(52, 211, 153, 0.55)',
-            glow: 'rgba(16, 185, 129, 0.24)',
-            verdictText: `Modelo acertou o desfecho 1X2 (${favLabel})`,
-          }
+    : isLive
+      ? {
+          label: 'AO VIVO',
+          hex: '#FB7185',
+          pillBg: 'rgba(244, 63, 94, 0.18)',
+          pillBorder: 'rgba(251, 113, 133, 0.55)',
+          glow: 'rgba(244, 63, 94, 0.22)',
+          verdictText: livePartialHit
+            ? `Parcial favorável · Tendência: ${favLabel}`
+            : `Parcial divergindo · Tendência: ${favLabel}`,
+        }
+      : hasResult
+        ? isHit
+          ? {
+              label: 'ACERTO 1X2',
+              hex: '#34D399',
+              pillBg: 'rgba(16, 185, 129, 0.18)',
+              pillBorder: 'rgba(52, 211, 153, 0.55)',
+              glow: 'rgba(16, 185, 129, 0.24)',
+              verdictText: `Modelo acertou o desfecho 1X2 (${favLabel})`,
+            }
+          : {
+              label: 'DIVERGIU 1X2',
+              hex: '#FB7185',
+              pillBg: 'rgba(244, 63, 94, 0.18)',
+              pillBorder: 'rgba(251, 113, 133, 0.55)',
+              glow: 'rgba(244, 63, 94, 0.22)',
+              verdictText: `Desfecho divergiu da tendência principal (${favLabel})`,
+            }
         : {
-            label: 'DIVERGIU 1X2',
-            hex: '#FB7185',
-            pillBg: 'rgba(244, 63, 94, 0.18)',
-            pillBorder: 'rgba(251, 113, 133, 0.55)',
-            glow: 'rgba(244, 63, 94, 0.22)',
-            verdictText: `Desfecho divergiu da tendência principal (${favLabel})`,
-          }
-      : {
-          label: 'PREVISÃO 1X2',
-          hex: '#34D399',
-          pillBg: 'rgba(16, 185, 129, 0.16)',
-          pillBorder: 'rgba(52, 211, 153, 0.45)',
-          glow: 'rgba(16, 185, 129, 0.2)',
-          verdictText: `Tendência principal do modelo: ${favLabel}`,
-        };
+            label: 'PREVISÃO 1X2',
+            hex: '#34D399',
+            pillBg: 'rgba(16, 185, 129, 0.16)',
+            pillBorder: 'rgba(52, 211, 153, 0.45)',
+            glow: 'rgba(16, 185, 129, 0.2)',
+            verdictText: `Tendência principal do modelo: ${favLabel}`,
+          };
 
   const width = 1080;
   const paddingX = 64;

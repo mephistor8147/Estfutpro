@@ -285,7 +285,7 @@ service cloud.firestore {
         && data.totalOdd is number && data.totalOdd >= 1 && data.totalOdd <= 100000
         && data.stake is number && data.stake >= 0 && data.stake <= 10000000
         && data.potentialReturn is number && data.potentialReturn >= 0 && data.potentialReturn <= 100000000
-        && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'won', 'lost', 'cashed_out']
+        && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'won', 'lost', 'cashed_out', 'cancelled']
         && (!('betType' in data) || (data.betType is string && data.betType.size() <= 20 && data.betType in ['single', 'multiple', 'sgp']))
         && (!('cashedOutAmount' in data) || (data.cashedOutAmount is number && data.cashedOutAmount >= 0 && data.cashedOutAmount <= 100000000))
         && (!('cashedOutAt' in data) || (data.cashedOutAt is string && data.cashedOutAt.size() >= 1 && data.cashedOutAt.size() <= 64))
@@ -499,7 +499,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (existing().status != 'cashed_out'
-            && incoming().status in ['pending', 'won', 'lost']
+            && incoming().status in ['pending', 'won', 'lost', 'cancelled']
             && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'status', 'resolvedAt', 'updatedAt']))
           || (existing().status == 'pending'
             && incoming().status == 'cashed_out'

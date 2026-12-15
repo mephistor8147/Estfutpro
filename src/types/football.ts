@@ -217,7 +217,7 @@ export interface AnalysisResponsePayload {
   sources: GroundingSource[];
 }
 
-export type MatchLiveState = 'pre' | 'in' | 'post';
+export type MatchLiveState = 'pre' | 'in' | 'post' | 'cancelled';
 
 export interface LiveMatchScore {
   homeGoals: number;
@@ -512,8 +512,8 @@ export interface SuggestedFixture {
 }
 
 export type MultipleDayFilter = 'all' | 'today' | 'tomorrow';
-export type MultipleLegStatus = 'pending' | 'won' | 'lost';
-export type MultipleTipStatus = 'pending' | 'won' | 'lost' | 'cashed_out';
+export type MultipleLegStatus = 'pending' | 'won' | 'lost' | 'cancelled';
+export type MultipleTipStatus = 'pending' | 'won' | 'lost' | 'cashed_out' | 'cancelled';
 export type MultipleBetType = 'single' | 'multiple' | 'sgp';
 export type TipRiskLevel = 'baixo' | 'moderado' | 'alto';
 
