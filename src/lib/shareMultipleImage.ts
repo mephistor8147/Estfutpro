@@ -367,6 +367,8 @@ export interface SuperCombinedImagePayload {
   combinedProbabilityPct: number;
   avgProbabilityPct: number;
   fairOddEstimate: number;
+  headerTitle?: string;
+  whatsappHeaderTitle?: string;
 }
 
 function getCanvasCategoryHex(category: SuperTipMarketCategory): string {
@@ -396,11 +398,12 @@ export function buildSuperCombinedWhatsappText(
     combinedProbabilityPct,
     avgProbabilityPct,
     fairOddEstimate,
+    whatsappHeaderTitle,
   } = payload;
 
   if (mode === 'same-game-multi' && sameGameCombos && sameGameCombos.length > 0) {
     const lines = [
-      `*Super Dica Combinada · Múltipla Mesmo Jogo + Vários* (CampoStats)`,
+      `*${whatsappHeaderTitle || 'Super Dica Combinada · Múltipla Mesmo Jogo + Vários'}* (CampoStats)`,
       ``,
     ];
     sameGameCombos.forEach((combo, gIdx) => {
@@ -474,6 +477,7 @@ export async function generateSuperCombinedTipPng(
     combinedProbabilityPct,
     avgProbabilityPct,
     fairOddEstimate,
+    headerTitle,
   } = payload;
 
   const isSameGameMulti =
@@ -550,11 +554,13 @@ export async function generateSuperCombinedTipPng(
 
   cursorY += 54;
   ctx.fillStyle = '#F8FAFC';
-  const mainTitle = isSameGameMulti
-    ? 'SUPER COMBINADA · MESMO JOGO + VÁRIOS'
-    : isSameGame
-      ? 'SUPER DICA COMBINADA · MESMO JOGO'
-      : 'SUPER DICA COMBINADA · MULTI-JOGOS';
+  const mainTitle =
+    headerTitle ||
+    (isSameGameMulti
+      ? 'SUPER COMBINADA · MESMO JOGO + VÁRIOS'
+      : isSameGame
+        ? 'SUPER DICA COMBINADA · MESMO JOGO'
+        : 'SUPER DICA COMBINADA · MULTI-JOGOS');
   ctx.font = '700 50px "Barlow Condensed", "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.fillText(mainTitle, paddingX, cursorY + 44, cardWidth);
 

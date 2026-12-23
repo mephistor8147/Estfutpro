@@ -79,6 +79,7 @@ import {
 } from './components/SuperCombinedTipCard.tsx';
 import {
   SerieAMultipleCard,
+  type SaveCombinedMultiplePayload,
   type SaveMultiplePayload,
 } from './components/SerieAMultipleCard.tsx';
 import type {
@@ -1611,6 +1612,42 @@ export default function App() {
     [multipleHistory]
   );
 
+  const handleSaveCombinedMultipleTip = (payload: SaveCombinedMultiplePayload) => {
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
+    if (!payload.signature || savedSuperTipSignatures.has(payload.signature)) return;
+    const item: MultipleHistoryItem = {
+      id: sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
+      tipSignature: payload.signature,
+      createdAt: new Date().toISOString(),
+      competition: `${payload.tip.competition} · Múltipla + Combinada`,
+      leagueSlug: payload.tip.leagueSlug || selectedMultipleLeague,
+      dayFilter:
+        payload.tip.dayFilter ??
+        (payload.tip.onlyToday ? 'today' : multipleDayFilter),
+      legs: payload.combos
+        .flatMap((combo) => combo.picks)
+        .slice(0, 20)
+        .map((leg) => ({
+          ...leg,
+          odd: leg.fairOdd,
+          status: 'pending',
+        })),
+      combinedProbabilityPct: payload.combinedProbabilityPct,
+      totalOdd: payload.totalOdd,
+      stake: payload.stake,
+      potentialReturn: payload.potentialReturn,
+      status: 'pending',
+      betType: 'multiple',
+      source: 'tip',
+      notes: `Dicas quentes · Múltipla + Combinada (${payload.combos.length} jogos · ${payload.picksPerMatch} mercados/jogo · Poisson)`,
+    };
+    setMultipleHistory((prev) => [item, ...prev]);
+    void createUserMultiple(user.uid, item).catch((err) =>
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+    );
+  };
+
   const handleSaveSuperCombinedTip = (payload: SaveSuperCombinedPayload) => {
     const user = requireVerifiedUserForHistory();
     if (!user) return;
@@ -2709,6 +2746,7 @@ export default function App() {
               isLoading={isLoadingMultiple}
               error={multipleError}
               isSavedInHistory={isMultipleSavedInHistory}
+              savedSignatures={savedSuperTipSignatures}
               aiTipsEnabled={aiTipsEnabled}
               isCalibratingAi={isCalibratingMultipleAi}
               aiError={multipleAiError}
@@ -2757,6 +2795,7 @@ export default function App() {
               canUseHistory={showHistoryMenu}
               onSelectLeg={handleSelectMultipleLeg}
               onSaveToHistory={handleSaveMultipleTip}
+              onSaveCombinedToHistory={handleSaveCombinedMultipleTip}
               onOpenMultipleHistory={() => {
                 if (!showHistoryMenu) {
                   requireVerifiedUserForHistory();

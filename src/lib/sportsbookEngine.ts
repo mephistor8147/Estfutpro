@@ -4,6 +4,10 @@ import type {
   LiveNextGoalMarket,
   MultipleHistoryItem,
   MultipleHistoryLeg,
+  SerieAMultipleLeg,
+  SuperCombinedLeg,
+  SuperSameGameCombo,
+  SuperTipMarketCategory,
 } from '../types/football.js';
 import { poissonPmf } from './poisson.js';
 
@@ -899,4 +903,396 @@ export function evaluateSlipCashOut(
         : 'Cash-Out ao vivo ativo'
       : 'Cash-Out antecipado disponível',
   };
+}
+
+interface InternalLegMarketCandidate {
+  id: string;
+  category: SuperTipMarketCategory;
+  categoryLabel: string;
+  marketLabel: string;
+  probabilityPct: number;
+  statHighlight: string;
+  rationale: string;
+  pred: (h: number, a: number) => boolean;
+  isPrimary?: boolean;
+}
+
+function evalScorelineJointProb(
+  lambdaH: number,
+  lambdaA: number,
+  preds: Array<(h: number, a: number) => boolean>
+): number {
+  let sum = 0;
+  for (let i = 0; i <= 8; i++) {
+    const ph = poissonPmf(lambdaH, i);
+    for (let j = 0; j <= 8; j++) {
+      if (preds.every((fn) => fn(i, j))) {
+        sum += ph * poissonPmf(lambdaA, j);
+      }
+    }
+  }
+  return sum;
+}
+
+function detectPrimaryPredicate(
+  leg: SerieAMultipleLeg
+): { category: SuperTipMarketCategory; categoryLabel: string; pred: (h: number, a: number) => boolean; id: string } | null {
+  const norm = leg.marketLabel
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const homeNorm = leg.homeTeam
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const awayNorm = leg.awayTeam
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (norm.includes('dupla chance') || norm.includes('hipotese dupla')) {
+    if (norm.includes('empate')) {
+      if (norm.includes(homeNorm)) {
+        return { category: 'result', categoryLabel: 'Resultado', pred: (h, a) => h >= a, id: 'dc_home' };
+      }
+      if (norm.includes(awayNorm)) {
+        return { category: 'result', categoryLabel: 'Resultado', pred: (h, a) => a >= h, id: 'dc_away' };
+      }
+    }
+    return { category: 'result', categoryLabel: 'Resultado', pred: (h, a) => h !== a, id: 'dc_12' };
+  }
+  if (norm.startsWith('vitoria')) {
+    if (norm.includes(homeNorm)) {
+      return { category: 'result', categoryLabel: 'Resultado', pred: (h, a) => h > a, id: 'win_home' };
+    }
+    if (norm.includes(awayNorm)) {
+      return { category: 'result', categoryLabel: 'Resultado', pred: (h, a) => a > h, id: 'win_away' };
+    }
+  }
+  if (norm === 'empate') {
+    return { category: 'result', categoryLabel: 'Resultado', pred: (h, a) => h === a, id: 'draw' };
+  }
+  if (norm.includes('mais de 1,5') || norm.includes('mais de 1.5')) {
+    return { category: 'goals', categoryLabel: 'Gols', pred: (h, a) => h + a >= 2, id: 'over_15' };
+  }
+  if (norm.includes('mais de 2,5') || norm.includes('mais de 2.5')) {
+    return { category: 'goals', categoryLabel: 'Gols', pred: (h, a) => h + a >= 3, id: 'over_25' };
+  }
+  if (norm.includes('menos de 2,5') || norm.includes('menos de 2.5')) {
+    return { category: 'goals', categoryLabel: 'Gols', pred: (h, a) => h + a <= 2, id: 'under_25' };
+  }
+  if (norm.includes('menos de 3,5') || norm.includes('menos de 3.5')) {
+    return { category: 'goals', categoryLabel: 'Gols', pred: (h, a) => h + a <= 3, id: 'under_35' };
+  }
+  if (norm.includes('ambas marcam') || norm.includes('ambos marcam')) {
+    if (norm.includes('nao')) {
+      return { category: 'btts', categoryLabel: 'Ambas marcam', pred: (h, a) => h === 0 || a === 0, id: 'btts_no' };
+    }
+    return { category: 'btts', categoryLabel: 'Ambas marcam', pred: (h, a) => h >= 1 && a >= 1, id: 'btts_yes' };
+  }
+  return null;
+}
+
+/**
+ * Generates coherent Same-Game ("Criar Aposta") combos using the exact same
+ * teams/matches from a Dicas quentes multiple, scored with exact joint Poisson probabilities.
+ */
+export function buildSameGameCombosFromLegs(
+  legs: SerieAMultipleLeg[],
+  picksPerMatch: 2 | 3 = 2
+): SuperSameGameCombo[] {
+  return legs.map((leg, idx) => {
+    const lambdaH = Math.max(0.25, leg.expectedGoalsHome || 1.25);
+    const lambdaA = Math.max(0.25, leg.expectedGoalsAway || 1.05);
+    const totalXg = lambdaH + lambdaA;
+
+    const pHome = evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h > a]);
+    const pDraw = evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h === a]);
+    const pAway = evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => a > h]);
+    const homeWinPct = Math.round(pHome * 100);
+    const drawPct = Math.round(pDraw * 100);
+    const awayWinPct = Math.max(0, 100 - homeWinPct - drawPct);
+
+    const primaryMeta = detectPrimaryPredicate(leg);
+
+    const toPct = (p: number) => Math.min(96, Math.max(5, Math.round(p * 100)));
+
+    const resultOptions: InternalLegMarketCandidate[] = [
+      {
+        id: 'dc_home',
+        category: 'result',
+        categoryLabel: 'Resultado',
+        marketLabel: `Dupla chance: ${leg.homeTeam} ou Empate`,
+        probabilityPct: toPct(pHome + pDraw),
+        statHighlight: `${leg.homeTeam} pontua`,
+        rationale: `Proteção do mando (${toPct(pHome + pDraw)}% na matriz de Poisson com xG ${lambdaH.toFixed(2)} × ${lambdaA.toFixed(2)}).`,
+        pred: (h, a) => h >= a,
+      },
+      {
+        id: 'dc_away',
+        category: 'result',
+        categoryLabel: 'Resultado',
+        marketLabel: `Dupla chance: ${leg.awayTeam} ou Empate`,
+        probabilityPct: toPct(pAway + pDraw),
+        statHighlight: `${leg.awayTeam} pontua`,
+        rationale: `Proteção para visitante invicto (${toPct(pAway + pDraw)}% na matriz de Poisson).`,
+        pred: (h, a) => a >= h,
+      },
+      {
+        id: 'dc_12',
+        category: 'result',
+        categoryLabel: 'Resultado',
+        marketLabel: `Dupla chance: ${leg.homeTeam} ou ${leg.awayTeam}`,
+        probabilityPct: toPct(pHome + pAway),
+        statHighlight: 'Sem empate',
+        rationale: `Chance de vencedor definido (${toPct(pHome + pAway)}% segundo Poisson).`,
+        pred: (h, a) => h !== a,
+      },
+      {
+        id: 'win_home',
+        category: 'result',
+        categoryLabel: 'Resultado',
+        marketLabel: `Vitória ${leg.homeTeam}`,
+        probabilityPct: toPct(pHome),
+        statHighlight: 'Mandante vence',
+        rationale: `Favoritismo de ${leg.homeTeam} (${toPct(pHome)}% com ${lambdaH.toFixed(2)} xG projetados).`,
+        pred: (h, a) => h > a,
+      },
+      {
+        id: 'win_away',
+        category: 'result',
+        categoryLabel: 'Resultado',
+        marketLabel: `Vitória ${leg.awayTeam}`,
+        probabilityPct: toPct(pAway),
+        statHighlight: 'Visitante vence',
+        rationale: `Força de ${leg.awayTeam} fora de casa (${toPct(pAway)}% com ${lambdaA.toFixed(2)} xG projetados).`,
+        pred: (h, a) => a > h,
+      },
+    ];
+
+    const goalOptions: InternalLegMarketCandidate[] = [
+      {
+        id: 'over_15',
+        category: 'goals',
+        categoryLabel: 'Gols',
+        marketLabel: 'Mais de 1,5 gols',
+        probabilityPct: toPct(evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h + a >= 2])),
+        statHighlight: `xG ${totalXg.toFixed(2)}`,
+        rationale: `Linha segura de 2+ gols com projeção combinada de ${totalXg.toFixed(2)} xG.`,
+        pred: (h, a) => h + a >= 2,
+      },
+      {
+        id: 'under_35',
+        category: 'goals',
+        categoryLabel: 'Gols',
+        marketLabel: 'Menos de 3,5 gols',
+        probabilityPct: toPct(evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h + a <= 3])),
+        statHighlight: `Teto 3 gols`,
+        rationale: `Controle de placar até 3 gols (soma projetada de ${totalXg.toFixed(2)} xG).`,
+        pred: (h, a) => h + a <= 3,
+      },
+      {
+        id: 'over_25',
+        category: 'goals',
+        categoryLabel: 'Gols',
+        marketLabel: 'Mais de 2,5 gols',
+        probabilityPct: toPct(evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h + a >= 3])),
+        statHighlight: `Jogo aberto`,
+        rationale: `Expectativa de partida movimentada (${totalXg.toFixed(2)} xG combinados).`,
+        pred: (h, a) => h + a >= 3,
+      },
+      {
+        id: 'under_25',
+        category: 'goals',
+        categoryLabel: 'Gols',
+        marketLabel: 'Menos de 2,5 gols',
+        probabilityPct: toPct(evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h + a <= 2])),
+        statHighlight: `Jogo travado`,
+        rationale: `Tendência de placar curto (${totalXg.toFixed(2)} xG combinados).`,
+        pred: (h, a) => h + a <= 2,
+      },
+    ];
+
+    const bttsOptions: InternalLegMarketCandidate[] = [
+      {
+        id: 'btts_yes',
+        category: 'btts',
+        categoryLabel: 'Ambas marcam',
+        marketLabel: 'Ambas marcam: Sim',
+        probabilityPct: toPct(evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h >= 1 && a >= 1])),
+        statHighlight: '2 ataques',
+        rationale: `Ambos os ataques com volume (${lambdaH.toFixed(2)} e ${lambdaA.toFixed(2)} xG).`,
+        pred: (h, a) => h >= 1 && a >= 1,
+      },
+      {
+        id: 'btts_no',
+        category: 'btts',
+        categoryLabel: 'Ambas marcam',
+        marketLabel: 'Ambas marcam: Não',
+        probabilityPct: toPct(evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h === 0 || a === 0])),
+        statHighlight: 'Zero no placar',
+        rationale: `Um dos ataques projeta baixa conversão (${Math.min(lambdaH, lambdaA).toFixed(2)} xG).`,
+        pred: (h, a) => h === 0 || a === 0,
+      },
+    ];
+
+    const primaryCandidate: InternalLegMarketCandidate | null = primaryMeta
+      ? {
+          id: primaryMeta.id,
+          category: primaryMeta.category,
+          categoryLabel: primaryMeta.categoryLabel,
+          marketLabel: leg.marketLabel,
+          probabilityPct: leg.probabilityPct,
+          statHighlight: 'Base da dica',
+          rationale: leg.rationale,
+          pred: primaryMeta.pred,
+          isPrimary: true,
+        }
+      : null;
+
+    const resultPool =
+      primaryCandidate?.category === 'result' ? [primaryCandidate] : resultOptions;
+    const goalPool =
+      primaryCandidate?.category === 'goals' ? [primaryCandidate] : goalOptions;
+    const bttsPool =
+      primaryCandidate?.category === 'btts' ? [primaryCandidate] : bttsOptions;
+
+    let bestPicks: InternalLegMarketCandidate[] = [];
+    let bestJointProb = 0;
+    let bestScore = -Infinity;
+
+    const evaluateSet = (picks: InternalLegMarketCandidate[]) => {
+      const joint = evalScorelineJointProb(
+        lambdaH,
+        lambdaA,
+        picks.map((p) => p.pred)
+      );
+      const jointPct = joint * 100;
+      const avgPct =
+        picks.reduce((acc, p) => acc + p.probabilityPct, 0) / picks.length;
+      const hasPrimary = picks.some((p) => p.isPrimary);
+      // Avoid pairing very low individual probability picks when safer options exist
+      const minIndividual = Math.min(...picks.map((p) => p.probabilityPct));
+      const lowFloorPenalty = minIndividual < 52 ? (52 - minIndividual) * 1.4 : 0;
+      const score =
+        jointPct * 1.6 + avgPct * 0.35 + (hasPrimary ? 8 : 0) - lowFloorPenalty;
+
+      if (score > bestScore && jointPct >= 12) {
+        bestScore = score;
+        bestJointProb = joint;
+        bestPicks = picks;
+      }
+    };
+
+    if (picksPerMatch === 3) {
+      for (const r of resultPool) {
+        for (const g of goalPool) {
+          for (const b of bttsPool) {
+            evaluateSet([r, g, b]);
+          }
+        }
+      }
+    } else {
+      // 2 markets/match: test Result+Goals, Result+BTTS, Goals+BTTS
+      for (const r of resultPool) {
+        for (const g of goalPool) {
+          evaluateSet([r, g]);
+        }
+        for (const b of bttsPool) {
+          evaluateSet([r, b]);
+        }
+      }
+      if (primaryCandidate?.category !== 'result') {
+        for (const g of goalPool) {
+          for (const b of bttsPool) {
+            evaluateSet([g, b]);
+          }
+        }
+      }
+    }
+
+    // Ultimate fallback if constraints skipped everything (e.g., extreme xG)
+    if (bestPicks.length === 0) {
+      const safeR = resultPool.slice().sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
+      const safeG = goalPool.slice().sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
+      const safeB = bttsPool.slice().sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
+      bestPicks = picksPerMatch === 3 ? [safeR, safeG, safeB] : [safeR, safeG];
+      bestJointProb = evalScorelineJointProb(
+        lambdaH,
+        lambdaA,
+        bestPicks.map((p) => p.pred)
+      );
+    }
+
+    const jointPctRaw = bestJointProb * 100;
+    const combinedProbabilityPct = Math.min(
+      90,
+      Math.max(10, Math.round(jointPctRaw))
+    );
+    const avgLegProbabilityPct = Math.round(
+      bestPicks.reduce((acc, p) => acc + p.probabilityPct, 0) / bestPicks.length
+    );
+    const fairOddEstimate = Number(
+      (100 / Math.max(5, combinedProbabilityPct)).toFixed(2)
+    );
+
+    const picks: SuperCombinedLeg[] = bestPicks.map((pick) => ({
+      eventId: leg.eventId,
+      leagueSlug: leg.leagueSlug,
+      homeTeam: leg.homeTeam,
+      awayTeam: leg.awayTeam,
+      homeShortCode: leg.homeShortCode,
+      awayShortCode: leg.awayShortCode,
+      homeLogoUrl: leg.homeLogoUrl,
+      awayLogoUrl: leg.awayLogoUrl,
+      homeColor: leg.homeColor,
+      awayColor: leg.awayColor,
+      competition: leg.competition,
+      dateLabel: leg.dateLabel,
+      marketLabel: pick.marketLabel,
+      probabilityPct: pick.probabilityPct,
+      expectedGoalsHome: lambdaH,
+      expectedGoalsAway: lambdaA,
+      rationale: pick.rationale,
+      category: pick.category,
+      categoryLabel: pick.categoryLabel,
+      statHighlight: pick.statHighlight,
+      fairOdd: Number((100 / Math.max(5, pick.probabilityPct)).toFixed(2)),
+      riskLevel:
+        pick.probabilityPct >= 72
+          ? 'baixo'
+          : pick.probabilityPct >= 58
+            ? 'moderado'
+            : 'alto',
+    }));
+
+    const categoriesLabel = bestPicks.map((p) => p.categoryLabel).join(' + ');
+
+    return {
+      eventId: leg.eventId || `${leg.homeShortCode}-${leg.awayShortCode}-${idx}`,
+      leagueSlug: leg.leagueSlug || 'world',
+      competition: leg.competition || 'Internacional',
+      dateLabel: leg.dateLabel,
+      homeTeam: leg.homeTeam,
+      awayTeam: leg.awayTeam,
+      homeShortCode: leg.homeShortCode,
+      awayShortCode: leg.awayShortCode,
+      homeLogoUrl: leg.homeLogoUrl,
+      awayLogoUrl: leg.awayLogoUrl,
+      homeColor: leg.homeColor,
+      awayColor: leg.awayColor,
+      expectedGoalsHome: lambdaH,
+      expectedGoalsAway: lambdaA,
+      expectedCardsTotal: null,
+      expectedCornersTotal: null,
+      homeWinPct,
+      drawPct,
+      awayWinPct,
+      picks,
+      combinedProbabilityPct,
+      avgLegProbabilityPct,
+      fairOddEstimate,
+      summary: `Combinada no mesmo jogo (${categoriesLabel}) com probabilidade conjunta exata na matriz de Poisson.`,
+    };
+  });
 }

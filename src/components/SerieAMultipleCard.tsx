@@ -14,6 +14,7 @@ import {
   Flame,
   History,
   Image as ImageIcon,
+  Layers,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -26,16 +27,22 @@ import { CompetitionFlag } from './CompetitionFlag.tsx';
 import { MiniPitch } from './MiniPitch.tsx';
 import { TeamCrest } from './TeamCrest.tsx';
 import {
+  buildSuperCombinedWhatsappText,
   buildWhatsappSummaryText,
   formatBrlCurrency,
   generateMultipleTipPng,
+  generateSuperCombinedTipPng,
+  type SuperCombinedImagePayload,
 } from '../lib/shareMultipleImage.ts';
+import { buildSameGameCombosFromLegs } from '../lib/sportsbookEngine.ts';
 import type {
   CompetitionFeedbackPreference,
   CompetitionVariableWeights,
   MultipleDayFilter,
   SerieAMultipleLeg,
   SerieAMultipleTip,
+  SuperSameGameCombo,
+  SuperTipMarketCategory,
   TipAccuracyFeedbackRating,
   TipCalibrationHistoricalStats,
   TipRiskLevel,
@@ -49,6 +56,18 @@ export interface SaveMultiplePayload {
   potentialReturn: number;
 }
 
+export interface SaveCombinedMultiplePayload {
+  signature: string;
+  tip: SerieAMultipleTip;
+  combos: SuperSameGameCombo[];
+  comboOdds: number[];
+  totalOdd: number;
+  stake: number;
+  potentialReturn: number;
+  combinedProbabilityPct: number;
+  picksPerMatch: 2 | 3;
+}
+
 interface SerieAMultipleCardProps {
   tip: SerieAMultipleTip | null;
   selectedLeague: string;
@@ -57,6 +76,7 @@ interface SerieAMultipleCardProps {
   isLoading: boolean;
   error: string | null;
   isSavedInHistory: boolean;
+  savedSignatures?: Set<string>;
   aiTipsEnabled: boolean;
   isCalibratingAi: boolean;
   aiError: string | null;
@@ -79,6 +99,7 @@ interface SerieAMultipleCardProps {
   canUseHistory?: boolean;
   onSelectLeg: (leg: SerieAMultipleLeg) => void;
   onSaveToHistory: (payload: SaveMultiplePayload) => void;
+  onSaveCombinedToHistory?: (payload: SaveCombinedMultiplePayload) => void;
   onOpenMultipleHistory: () => void;
 }
 
@@ -147,6 +168,21 @@ function computeFairLegOdd(probabilityPct: number): string {
   return (100 / safeProb).toFixed(2);
 }
 
+function getCategoryBadgeClass(category: SuperTipMarketCategory): string {
+  switch (category) {
+    case 'result':
+      return 'bg-emerald-100/90 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300';
+    case 'goals':
+      return 'bg-sky-100/90 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300';
+    case 'btts':
+      return 'bg-violet-100/90 dark:bg-violet-950/70 text-violet-800 dark:text-violet-300';
+    case 'cards':
+      return 'bg-amber-100/90 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300';
+    case 'corners':
+      return 'bg-cyan-100/90 dark:bg-cyan-950/70 text-cyan-800 dark:text-cyan-300';
+  }
+}
+
 export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   tip,
   selectedLeague,
@@ -155,6 +191,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   isLoading,
   error,
   isSavedInHistory,
+  savedSignatures,
   aiTipsEnabled,
   isCalibratingAi,
   aiError,
@@ -172,6 +209,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   canUseHistory = false,
   onSelectLeg,
   onSaveToHistory,
+  onSaveCombinedToHistory,
   onOpenMultipleHistory,
 }) => {
   const activeCompOption = useMemo(
@@ -194,8 +232,12 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
     []
   );
 
+  const [tipMode, setTipMode] = useState<'multiple' | 'multiple_combined'>('multiple');
+  const [picksPerMatch, setPicksPerMatch] = useState<2 | 3>(2);
   const [legOddInputs, setLegOddInputs] = useState<string[]>([]);
   const [customTotalOddInput, setCustomTotalOddInput] = useState<string | null>(null);
+  const [comboOddInputs, setComboOddInputs] = useState<string[]>([]);
+  const [customComboTotalOddInput, setCustomComboTotalOddInput] = useState<string | null>(null);
   const [stakeInput, setStakeInput] = useState<string>('50');
 
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
@@ -225,11 +267,52 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
     competitionFeedback.weights,
   ]);
 
-  // Reset leg odds & preview whenever a fresh tip arrives
+  const effectivePicksPerMatch: 2 | 3 = selectedCount === 10 ? 2 : picksPerMatch;
+
+  const sameGameCombos = useMemo(() => {
+    if (!tip || tip.legs.length === 0) return [];
+    return buildSameGameCombosFromLegs(tip.legs, effectivePicksPerMatch);
+  }, [tip, effectivePicksPerMatch]);
+
+  const combinedMultiMetrics = useMemo(() => {
+    if (sameGameCombos.length === 0) {
+      return {
+        combinedProbabilityPct: 0,
+        avgLegProbabilityPct: 0,
+        fairOddEstimate: 1,
+        totalPicks: 0,
+      };
+    }
+    const product = sameGameCombos.reduce(
+      (acc, c) => acc * (c.combinedProbabilityPct / 100),
+      1
+    );
+    const rawPct = product * 100;
+    const combinedProbabilityPct =
+      rawPct >= 1 ? Math.round(rawPct) : Math.max(0.1, Number(rawPct.toFixed(1)));
+    const allPicks = sameGameCombos.flatMap((c) => c.picks);
+    const avgLegProbabilityPct =
+      allPicks.length > 0
+        ? Math.round(
+            allPicks.reduce((acc, p) => acc + p.probabilityPct, 0) / allPicks.length
+          )
+        : 0;
+    const fairOddEstimate = Number((1 / Math.max(0.0001, product)).toFixed(2));
+    return {
+      combinedProbabilityPct,
+      avgLegProbabilityPct,
+      fairOddEstimate,
+      totalPicks: allPicks.length,
+    };
+  }, [sameGameCombos]);
+
+  // Reset leg/combo odds & preview whenever a fresh tip or picksPerMatch arrives
   useEffect(() => {
     if (!tip) {
       setLegOddInputs([]);
       setCustomTotalOddInput(null);
+      setComboOddInputs([]);
+      setCustomComboTotalOddInput(null);
       setGeneratedPreview(null);
       return;
     }
@@ -238,6 +321,19 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
     setGeneratedPreview(null);
     setShareFeedback(null);
   }, [tip]);
+
+  useEffect(() => {
+    setComboOddInputs(sameGameCombos.map((c) => c.fairOddEstimate.toFixed(2)));
+    setCustomComboTotalOddInput(null);
+    setGeneratedPreview(null);
+    setShareFeedback(null);
+  }, [sameGameCombos]);
+
+  useEffect(() => {
+    setGeneratedPreview(null);
+    setShareFeedback(null);
+    setCopiedText(false);
+  }, [tipMode]);
 
   const parsedLegOdds = useMemo(() => {
     if (!tip) return [];
@@ -248,19 +344,35 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
     });
   }, [tip, legOddInputs]);
 
+  const parsedComboOdds = useMemo(() => {
+    return sameGameCombos.map((combo, idx) => {
+      const raw = comboOddInputs[idx];
+      const parsed = raw !== undefined ? parseLocaleDecimal(raw) : 0;
+      return parsed >= 1 ? parsed : combo.fairOddEstimate;
+    });
+  }, [sameGameCombos, comboOddInputs]);
+
   const multipliedOdd = useMemo(() => {
+    if (tipMode === 'multiple_combined') {
+      if (parsedComboOdds.length === 0) return combinedMultiMetrics.fairOddEstimate || 1;
+      const prod = parsedComboOdds.reduce((acc, o) => acc * o, 1);
+      return Number(prod.toFixed(2));
+    }
     if (parsedLegOdds.length === 0) return tip?.fairOddEstimate ?? 1;
     const prod = parsedLegOdds.reduce((acc, o) => acc * o, 1);
     return Number(prod.toFixed(2));
-  }, [parsedLegOdds, tip]);
+  }, [tipMode, parsedComboOdds, combinedMultiMetrics.fairOddEstimate, parsedLegOdds, tip]);
+
+  const activeCustomTotalOddInput =
+    tipMode === 'multiple_combined' ? customComboTotalOddInput : customTotalOddInput;
 
   const totalOdd = useMemo(() => {
-    if (customTotalOddInput !== null) {
-      const parsed = parseLocaleDecimal(customTotalOddInput);
+    if (activeCustomTotalOddInput !== null) {
+      const parsed = parseLocaleDecimal(activeCustomTotalOddInput);
       return parsed >= 1 ? parsed : 1;
     }
     return multipliedOdd;
-  }, [customTotalOddInput, multipliedOdd]);
+  }, [activeCustomTotalOddInput, multipliedOdd]);
 
   const stake = useMemo(() => parseLocaleDecimal(stakeInput), [stakeInput]);
   const potentialReturn = useMemo(() => stake * totalOdd, [stake, totalOdd]);
@@ -271,11 +383,25 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
 
   const isCustomOddActive = useMemo(() => {
     if (!tip) return false;
+    if (tipMode === 'multiple_combined') {
+      if (customComboTotalOddInput !== null) return true;
+      return sameGameCombos.some(
+        (c, idx) => comboOddInputs[idx] !== c.fairOddEstimate.toFixed(2)
+      );
+    }
     if (customTotalOddInput !== null) return true;
     return tip.legs.some(
       (leg, idx) => legOddInputs[idx] !== computeFairLegOdd(leg.probabilityPct)
     );
-  }, [tip, customTotalOddInput, legOddInputs]);
+  }, [
+    tip,
+    tipMode,
+    customComboTotalOddInput,
+    sameGameCombos,
+    comboOddInputs,
+    customTotalOddInput,
+    legOddInputs,
+  ]);
 
   const handleLegOddChange = (idx: number, val: string) => {
     setCustomTotalOddInput(null);
@@ -286,11 +412,43 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
     });
   };
 
+  const handleComboOddChange = (idx: number, val: string) => {
+    setCustomComboTotalOddInput(null);
+    setComboOddInputs((prev) => {
+      const next = [...prev];
+      next[idx] = val;
+      return next;
+    });
+  };
+
   const handleResetFairOdds = () => {
     if (!tip) return;
+    if (tipMode === 'multiple_combined') {
+      setComboOddInputs(sameGameCombos.map((c) => c.fairOddEstimate.toFixed(2)));
+      setCustomComboTotalOddInput(null);
+      return;
+    }
     setLegOddInputs(tip.legs.map((leg) => computeFairLegOdd(leg.probabilityPct)));
     setCustomTotalOddInput(null);
   };
+
+  const combinedSignature = useMemo(() => {
+    if (!tip || sameGameCombos.length === 0) return '';
+    return `multi-sg-combo::${tip.leagueSlug || selectedLeague}::${effectivePicksPerMatch}::${sameGameCombos
+      .map(
+        (c) =>
+          `${c.homeTeam}|${c.awayTeam}|${c.picks.map((p) => p.marketLabel).join('+')}`
+      )
+      .join('||')}`;
+  }, [tip, selectedLeague, effectivePicksPerMatch, sameGameCombos]);
+
+  const isCombinedSavedInHistory = useMemo(
+    () => Boolean(combinedSignature && savedSignatures?.has(combinedSignature)),
+    [combinedSignature, savedSignatures]
+  );
+
+  const activeIsSaved =
+    tipMode === 'multiple_combined' ? isCombinedSavedInHistory : isSavedInHistory;
 
   const currentPayload = useMemo(() => {
     if (!tip) return null;
@@ -304,11 +462,40 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
     };
   }, [tip, parsedLegOdds, totalOdd, stake, potentialReturn, potentialProfit]);
 
+  const currentCombinedImagePayload = useMemo<SuperCombinedImagePayload | null>(() => {
+    if (!tip || sameGameCombos.length === 0) return null;
+    const adjustedCombos = sameGameCombos.map((combo, idx) => ({
+      ...combo,
+      fairOddEstimate: parsedComboOdds[idx] ?? combo.fairOddEstimate,
+    }));
+    return {
+      mode: 'same-game-multi',
+      scopeLabel: `${tip.competition} · ${sameGameCombos.length} jogos (mesmos times)`,
+      updatedAt: tip.updatedAt,
+      legs: adjustedCombos.flatMap((c) => c.picks),
+      sameGameCombos: adjustedCombos,
+      combinedProbabilityPct: combinedMultiMetrics.combinedProbabilityPct,
+      avgProbabilityPct: combinedMultiMetrics.avgLegProbabilityPct,
+      fairOddEstimate: totalOdd,
+      headerTitle: 'DICAS QUENTES · MÚLTIPLA + COMBINADA',
+      whatsappHeaderTitle: `Dicas quentes · Múltipla + Combinada (${tip.competition})`,
+    };
+  }, [tip, sameGameCombos, parsedComboOdds, combinedMultiMetrics, totalOdd]);
+
+  const activeWhatsappText = useMemo(() => {
+    if (tipMode === 'multiple_combined' && currentCombinedImagePayload) {
+      return buildSuperCombinedWhatsappText(currentCombinedImagePayload);
+    }
+    if (currentPayload) {
+      return buildWhatsappSummaryText(currentPayload);
+    }
+    return '';
+  }, [tipMode, currentCombinedImagePayload, currentPayload]);
+
   const whatsappHref = useMemo(() => {
-    if (!currentPayload) return '#';
-    const text = buildWhatsappSummaryText(currentPayload);
-    return `https://wa.me/?text=${encodeURIComponent(text)}`;
-  }, [currentPayload]);
+    if (!activeWhatsappText) return '#';
+    return `https://wa.me/?text=${encodeURIComponent(activeWhatsappText)}`;
+  }, [activeWhatsappText]);
 
   const triggerPngDownload = (dataUrl: string, fileName: string) => {
     const link = document.createElement('a');
@@ -319,12 +506,24 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
     document.body.removeChild(link);
   };
 
+  const generateActivePng = async () => {
+    if (tipMode === 'multiple_combined' && currentCombinedImagePayload) {
+      return generateSuperCombinedTipPng(currentCombinedImagePayload);
+    }
+    if (currentPayload) {
+      return generateMultipleTipPng(currentPayload);
+    }
+    return null;
+  };
+
   const handleGenerateImageOnly = async () => {
-    if (!currentPayload) return;
+    if (!currentPayload && !currentCombinedImagePayload) return;
     setIsGeneratingImage(true);
     setShareFeedback(null);
     try {
-      const { dataUrl, fileName } = await generateMultipleTipPng(currentPayload);
+      const result = await generateActivePng();
+      if (!result) return;
+      const { dataUrl, fileName } = result;
       setGeneratedPreview({ dataUrl, fileName });
       triggerPngDownload(dataUrl, fileName);
       setShareFeedback('Imagem PNG gerada e salva. Envie no WhatsApp pelo botão abaixo.');
@@ -336,14 +535,16 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   };
 
   const handleShareWhatsapp = async () => {
-    if (!currentPayload) return;
+    if (!currentPayload && !currentCombinedImagePayload) return;
     setIsGeneratingImage(true);
     setShareFeedback(null);
     try {
-      const { blob, dataUrl, fileName } = await generateMultipleTipPng(currentPayload);
+      const result = await generateActivePng();
+      if (!result) return;
+      const { blob, dataUrl, fileName } = result;
       setGeneratedPreview({ dataUrl, fileName });
 
-      const summaryText = buildWhatsappSummaryText(currentPayload);
+      const summaryText = activeWhatsappText;
       const imageFile = new File([blob], fileName, { type: 'image/png' });
 
       if (
@@ -354,7 +555,10 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
       ) {
         try {
           await navigator.share({
-            title: `Dica Quente · ${currentPayload.tip.competition}`,
+            title:
+              tipMode === 'multiple_combined'
+                ? `Dica Quente · Múltipla + Combinada`
+                : `Dica Quente · ${tip?.competition ?? 'CampoStats'}`,
             text: summaryText,
             files: [imageFile],
           });
@@ -380,9 +584,9 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   };
 
   const handleCopyWhatsappText = async () => {
-    if (!currentPayload || !navigator.clipboard) return;
+    if (!activeWhatsappText || !navigator.clipboard) return;
     try {
-      await navigator.clipboard.writeText(buildWhatsappSummaryText(currentPayload));
+      await navigator.clipboard.writeText(activeWhatsappText);
       setCopiedText(true);
       setTimeout(() => setCopiedText(false), 2000);
     } catch {
@@ -391,6 +595,21 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   };
 
   const handleSaveTip = () => {
+    if (tipMode === 'multiple_combined') {
+      if (!tip || !onSaveCombinedToHistory || isCombinedSavedInHistory) return;
+      onSaveCombinedToHistory({
+        signature: combinedSignature,
+        tip,
+        combos: sameGameCombos,
+        comboOdds: parsedComboOdds,
+        totalOdd,
+        stake,
+        potentialReturn,
+        combinedProbabilityPct: combinedMultiMetrics.combinedProbabilityPct,
+        picksPerMatch: effectivePicksPerMatch,
+      });
+      return;
+    }
     if (!currentPayload || isSavedInHistory) return;
     onSaveToHistory({
       tip: currentPayload.tip,
@@ -479,14 +698,23 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                 size="sm"
               />
               <span>
-                {tip.competition} · {tip.legs.length}{' '}
-                {tip.legs.length === 1 ? 'seleção' : 'seleções'} · Prob. combinada{' '}
+                {tip.competition} ·{' '}
+                {tipMode === 'multiple_combined'
+                  ? `${sameGameCombos.length} jogos (${combinedMultiMetrics.totalPicks} mercados)`
+                  : `${tip.legs.length} ${tip.legs.length === 1 ? 'seleção' : 'seleções'}`}{' '}
+                · Prob. combinada{' '}
                 <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                  {tip.combinedProbabilityPct}%
+                  {tipMode === 'multiple_combined'
+                    ? combinedMultiMetrics.combinedProbabilityPct
+                    : tip.combinedProbabilityPct}
+                  %
                 </span>{' '}
                 · Odd justa estimada{' '}
                 <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  {tip.fairOddEstimate.toFixed(2)}
+                  {(tipMode === 'multiple_combined'
+                    ? combinedMultiMetrics.fairOddEstimate
+                    : tip.fairOddEstimate
+                  ).toFixed(2)}
                 </span>
                 {updatedTime ? ` · Atualizado ${updatedTime}` : ''}
               </span>
@@ -651,6 +879,84 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Mode Switcher: Múltipla vs Múltipla + Combinada (mesmos times) */}
+      <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div
+          role="tablist"
+          aria-label="Formato da dica em Dicas quentes"
+          className="inline-flex w-full sm:w-auto items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-1 min-h-[44px]"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tipMode === 'multiple'}
+            onClick={() => setTipMode('multiple')}
+            className={`flex-1 sm:flex-initial min-h-[36px] px-3 sm:px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+              tipMode === 'multiple'
+                ? 'bg-emerald-700 dark:bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5 shrink-0" />
+            <span>Múltipla</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tipMode === 'multiple_combined'}
+            onClick={() => setTipMode('multiple_combined')}
+            className={`flex-1 sm:flex-initial min-h-[36px] px-3 sm:px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+              tipMode === 'multiple_combined'
+                ? 'bg-emerald-700 dark:bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden min-[380px]:inline">Múltipla + Combinada</span>
+            <span className="min-[380px]:hidden">Múltipla + Comb.</span>
+          </button>
+        </div>
+
+        {tipMode === 'multiple_combined' && (
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Mesmos times · {selectedCount === 10 ? '2 mercados/jogo (limite 20)' : 'mercados por jogo'}:
+            </span>
+            <div
+              role="group"
+              aria-label="Mercados combinados por jogo"
+              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5 min-h-[36px]"
+            >
+              {([2, 3] as const).map((cnt) => {
+                const isDisabled = cnt === 3 && selectedCount === 10;
+                const active = effectivePicksPerMatch === cnt;
+                return (
+                  <button
+                    key={cnt}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={isDisabled}
+                    title={
+                      isDisabled
+                        ? 'Com 10 jogos o máximo é 2 mercados/jogo (20 seleções por bilhete)'
+                        : undefined
+                    }
+                    onClick={() => setPicksPerMatch(cnt)}
+                    className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold tabular-nums transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                      active
+                        ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {cnt}/jogo
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Body States */}
@@ -1095,156 +1401,311 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
             </div>
           )}
 
-          {/* Legs Grid */}
-          <div className={gridColsClass}>
-            {tip.legs.map((leg, idx) => (
-              <article
-                key={`${leg.homeTeam}-${leg.awayTeam}-${idx}`}
-                className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-2.5"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                    <span className="inline-flex items-center gap-1.5 font-medium min-w-0 truncate">
-                      <CompetitionFlag
-                        leagueSlug={leg.leagueSlug || tip.leagueSlug}
-                        competition={leg.competition || tip.competition}
-                        size="sm"
-                      />
-                      <span className="truncate">
-                        Jogo {idx + 1}
-                        {leg.competition ? ` · ${leg.competition}` : ''}
-                      </span>
-                    </span>
-                    <span className="font-mono tabular-nums shrink-0">
-                      xG {leg.expectedGoalsHome.toFixed(1)}–{leg.expectedGoalsAway.toFixed(1)}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-amber-200/90 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/50 px-2.5 py-1.5 text-amber-950 dark:text-amber-100">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 shrink-0">
-                      <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                      <span>Horário</span>
-                    </span>
-                    <span className="font-mono tabular-nums text-xs font-bold tracking-tight whitespace-nowrap">
-                      {leg.dateLabel || 'A definir'}
-                    </span>
-                  </div>
-
-                  <MiniPitch
-                    variant="compact"
-                    homeTeam={{
-                      name: leg.homeTeam,
-                      shortCode: leg.homeShortCode,
-                      primaryColor: leg.homeColor,
-                      logoUrl: leg.homeLogoUrl,
-                    }}
-                    awayTeam={{
-                      name: leg.awayTeam,
-                      shortCode: leg.awayShortCode,
-                      primaryColor: leg.awayColor,
-                      logoUrl: leg.awayLogoUrl,
-                    }}
-                    expectedGoalsHome={leg.expectedGoalsHome}
-                    expectedGoalsAway={leg.expectedGoalsAway}
-                  />
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <TeamCrest
-                        name={leg.homeTeam}
-                        shortCode={leg.homeShortCode}
-                        primaryColor={leg.homeColor || '#0F766E'}
-                        secondaryColor="#FFFFFF"
-                        logoUrl={leg.homeLogoUrl}
-                        size="xs"
-                      />
-                      <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                        {leg.homeTeam}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 min-w-0">
-                      <TeamCrest
-                        name={leg.awayTeam}
-                        shortCode={leg.awayShortCode}
-                        primaryColor={leg.awayColor || '#1D4ED8'}
-                        secondaryColor="#FFFFFF"
-                        logoUrl={leg.awayLogoUrl}
-                        size="xs"
-                      />
-                      <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                        {leg.awayTeam}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-baseline justify-between gap-2 pt-0.5">
-                    <span className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-400">
-                      {leg.marketLabel}
-                    </span>
-                    <span className="font-mono tabular-nums text-sm font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
-                      {leg.probabilityPct}%
-                    </span>
-                  </div>
-
-                  {leg.aiCalibrated && (
-                    <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-2.5 py-2 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
-                        <span className={`font-semibold ${getRiskLabelAndStyle(leg.riskLevel).textClass}`}>
-                          {getRiskLabelAndStyle(leg.riskLevel).label}
+          {/* Legs / Same-Game Combined Grid */}
+          {tipMode === 'multiple_combined' ? (
+            <div
+              className={
+                selectedCount >= 5
+                  ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3'
+                  : 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3'
+              }
+            >
+              {sameGameCombos.map((combo, idx) => {
+                const sourceLeg = tip.legs[idx];
+                return (
+                  <article
+                    key={`combo-${combo.eventId}-${idx}`}
+                    className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-2.5"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-1.5 font-medium min-w-0 truncate">
+                          <CompetitionFlag
+                            leagueSlug={combo.leagueSlug || tip.leagueSlug}
+                            competition={combo.competition || tip.competition}
+                            size="sm"
+                          />
+                          <span className="truncate">
+                            Jogo {idx + 1} · {combo.competition}
+                          </span>
                         </span>
-                        {leg.originalProbabilityPct !== undefined &&
-                          (leg.originalProbabilityPct !== leg.probabilityPct ||
-                            (leg.originalMarketLabel &&
-                              leg.originalMarketLabel !== leg.marketLabel)) && (
-                            <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                              Base {leg.originalProbabilityPct}% → IA {leg.probabilityPct}%
-                            </span>
-                          )}
+                        <span className="font-mono tabular-nums shrink-0">
+                          xG {combo.expectedGoalsHome.toFixed(1)}–{combo.expectedGoalsAway.toFixed(1)}
+                        </span>
                       </div>
-                      {leg.championshipContext && (
-                        <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200 leading-snug">
-                          {leg.championshipContext}
-                        </p>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-amber-200/90 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/50 px-2.5 py-1.5 text-amber-950 dark:text-amber-100">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 shrink-0">
+                          <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                          <span>Horário</span>
+                        </span>
+                        <span className="font-mono tabular-nums text-xs font-bold tracking-tight whitespace-nowrap">
+                          {combo.dateLabel || 'A definir'}
+                        </span>
+                      </div>
+
+                      <MiniPitch
+                        variant="compact"
+                        homeTeam={{
+                          name: combo.homeTeam,
+                          shortCode: combo.homeShortCode,
+                          primaryColor: combo.homeColor,
+                          logoUrl: combo.homeLogoUrl,
+                        }}
+                        awayTeam={{
+                          name: combo.awayTeam,
+                          shortCode: combo.awayShortCode,
+                          primaryColor: combo.awayColor,
+                          logoUrl: combo.awayLogoUrl,
+                        }}
+                        expectedGoalsHome={combo.expectedGoalsHome}
+                        expectedGoalsAway={combo.expectedGoalsAway}
+                      />
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <TeamCrest
+                            name={combo.homeTeam}
+                            shortCode={combo.homeShortCode}
+                            primaryColor={combo.homeColor || '#0F766E'}
+                            secondaryColor="#FFFFFF"
+                            logoUrl={combo.homeLogoUrl}
+                            size="xs"
+                          />
+                          <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {combo.homeTeam}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <TeamCrest
+                            name={combo.awayTeam}
+                            shortCode={combo.awayShortCode}
+                            primaryColor={combo.awayColor || '#1D4ED8'}
+                            secondaryColor="#FFFFFF"
+                            logoUrl={combo.awayLogoUrl}
+                            size="xs"
+                          />
+                          <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {combo.awayTeam}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Combined picks inside the same match */}
+                      <div className="space-y-1.5 pt-1">
+                        {combo.picks.map((pick, pIdx) => (
+                          <div
+                            key={`${combo.eventId}-${pick.category}-${pIdx}`}
+                            className="rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/80 px-2.5 py-2 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${getCategoryBadgeClass(
+                                  pick.category
+                                )}`}
+                              >
+                                {pick.categoryLabel}
+                              </span>
+                              <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                {pick.probabilityPct}% · @{pick.fairOdd.toFixed(2)}
+                              </span>
+                            </div>
+                            <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 leading-snug">
+                              {pick.marketLabel}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 px-2.5 py-1.5 text-[11px] tabular-nums">
+                        <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                          Prob. conjunta (Poisson)
+                        </span>
+                        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                          {combo.combinedProbabilityPct}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                        <span className="font-semibold">Odd</span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          aria-label={`Odd combinada para ${combo.homeTeam} × ${combo.awayTeam}`}
+                          value={comboOddInputs[idx] ?? combo.fairOddEstimate.toFixed(2)}
+                          onChange={(e) => handleComboOddChange(idx, e.target.value)}
+                          className="w-20 min-h-[44px] px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-100 text-center focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
+                        />
+                      </label>
+
+                      {sourceLeg && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectLeg(sourceLeg)}
+                          className="min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 inline-flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap"
+                        >
+                          <span>Analisar</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
                       )}
-                      {leg.originalMarketLabel &&
-                        leg.originalMarketLabel !== leg.marketLabel && (
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Protegido de {leg.originalMarketLabel}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className={gridColsClass}>
+              {tip.legs.map((leg, idx) => (
+                <article
+                  key={`${leg.homeTeam}-${leg.awayTeam}-${idx}`}
+                  className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-2.5"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1.5 font-medium min-w-0 truncate">
+                        <CompetitionFlag
+                          leagueSlug={leg.leagueSlug || tip.leagueSlug}
+                          competition={leg.competition || tip.competition}
+                          size="sm"
+                        />
+                        <span className="truncate">
+                          Jogo {idx + 1}
+                          {leg.competition ? ` · ${leg.competition}` : ''}
+                        </span>
+                      </span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        xG {leg.expectedGoalsHome.toFixed(1)}–{leg.expectedGoalsAway.toFixed(1)}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-amber-200/90 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/50 px-2.5 py-1.5 text-amber-950 dark:text-amber-100">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 shrink-0">
+                        <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span>Horário</span>
+                      </span>
+                      <span className="font-mono tabular-nums text-xs font-bold tracking-tight whitespace-nowrap">
+                        {leg.dateLabel || 'A definir'}
+                      </span>
+                    </div>
+
+                    <MiniPitch
+                      variant="compact"
+                      homeTeam={{
+                        name: leg.homeTeam,
+                        shortCode: leg.homeShortCode,
+                        primaryColor: leg.homeColor,
+                        logoUrl: leg.homeLogoUrl,
+                      }}
+                      awayTeam={{
+                        name: leg.awayTeam,
+                        shortCode: leg.awayShortCode,
+                        primaryColor: leg.awayColor,
+                        logoUrl: leg.awayLogoUrl,
+                      }}
+                      expectedGoalsHome={leg.expectedGoalsHome}
+                      expectedGoalsAway={leg.expectedGoalsAway}
+                    />
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <TeamCrest
+                          name={leg.homeTeam}
+                          shortCode={leg.homeShortCode}
+                          primaryColor={leg.homeColor || '#0F766E'}
+                          secondaryColor="#FFFFFF"
+                          logoUrl={leg.homeLogoUrl}
+                          size="xs"
+                        />
+                        <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {leg.homeTeam}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <TeamCrest
+                          name={leg.awayTeam}
+                          shortCode={leg.awayShortCode}
+                          primaryColor={leg.awayColor || '#1D4ED8'}
+                          secondaryColor="#FFFFFF"
+                          logoUrl={leg.awayLogoUrl}
+                          size="xs"
+                        />
+                        <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {leg.awayTeam}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-2 pt-0.5">
+                      <span className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+                        {leg.marketLabel}
+                      </span>
+                      <span className="font-mono tabular-nums text-sm font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                        {leg.probabilityPct}%
+                      </span>
+                    </div>
+
+                    {leg.aiCalibrated && (
+                      <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-2.5 py-2 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                          <span className={`font-semibold ${getRiskLabelAndStyle(leg.riskLevel).textClass}`}>
+                            {getRiskLabelAndStyle(leg.riskLevel).label}
+                          </span>
+                          {leg.originalProbabilityPct !== undefined &&
+                            (leg.originalProbabilityPct !== leg.probabilityPct ||
+                              (leg.originalMarketLabel &&
+                                leg.originalMarketLabel !== leg.marketLabel)) && (
+                              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                Base {leg.originalProbabilityPct}% → IA {leg.probabilityPct}%
+                              </span>
+                            )}
+                        </div>
+                        {leg.championshipContext && (
+                          <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200 leading-snug">
+                            {leg.championshipContext}
                           </p>
                         )}
-                    </div>
-                  )}
+                        {leg.originalMarketLabel &&
+                          leg.originalMarketLabel !== leg.marketLabel && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Protegido de {leg.originalMarketLabel}
+                            </p>
+                          )}
+                      </div>
+                    )}
 
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
-                    {leg.rationale}
-                  </p>
-                </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
+                      {leg.rationale}
+                    </p>
+                  </div>
 
-                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                    <span className="font-semibold">Odd</span>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      aria-label={`Odd para ${leg.homeTeam} × ${leg.awayTeam}`}
-                      value={legOddInputs[idx] ?? computeFairLegOdd(leg.probabilityPct)}
-                      onChange={(e) => handleLegOddChange(idx, e.target.value)}
-                      className="w-20 min-h-[44px] px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-100 text-center focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
-                    />
-                  </label>
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                      <span className="font-semibold">Odd</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        aria-label={`Odd para ${leg.homeTeam} × ${leg.awayTeam}`}
+                        value={legOddInputs[idx] ?? computeFairLegOdd(leg.probabilityPct)}
+                        onChange={(e) => handleLegOddChange(idx, e.target.value)}
+                        className="w-20 min-h-[44px] px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-100 text-center focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
+                      />
+                    </label>
 
-                  <button
-                    type="button"
-                    onClick={() => onSelectLeg(leg)}
-                    className="min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 inline-flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap"
-                  >
-                    <span>Analisar</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectLeg(leg)}
+                      className="min-h-[44px] px-2.5 py-1 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 inline-flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap"
+                    >
+                      <span>Analisar</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
 
           {/* Odd Calculator + Potential Return + Save + WhatsApp Share Bar */}
           <div className="mt-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 p-3.5 sm:p-4 space-y-3">
@@ -1274,11 +1735,17 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                   type="text"
                   inputMode="decimal"
                   value={
-                    customTotalOddInput !== null
-                      ? customTotalOddInput
+                    activeCustomTotalOddInput !== null
+                      ? activeCustomTotalOddInput
                       : multipliedOdd.toFixed(2)
                   }
-                  onChange={(e) => setCustomTotalOddInput(e.target.value)}
+                  onChange={(e) => {
+                    if (tipMode === 'multiple_combined') {
+                      setCustomComboTotalOddInput(e.target.value);
+                    } else {
+                      setCustomTotalOddInput(e.target.value);
+                    }
+                  }}
                   placeholder="Ex: 2.50"
                   className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
                 />
@@ -1324,21 +1791,21 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
               <button
                 type="button"
                 onClick={handleSaveTip}
-                disabled={canUseHistory && isSavedInHistory}
+                disabled={canUseHistory && activeIsSaved}
                 title={
                   !canUseHistory
                     ? 'Entre com sua conta Google para salvar no histórico'
-                    : isSavedInHistory
+                    : activeIsSaved
                       ? 'Dica salva no histórico de acertos e perdas'
                       : 'Salvar dica para acompanhar acertos e perdas'
                 }
                 className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                  canUseHistory && isSavedInHistory
+                  canUseHistory && activeIsSaved
                     ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
                     : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
                 }`}
               >
-                {canUseHistory && isSavedInHistory ? (
+                {canUseHistory && activeIsSaved ? (
                   <>
                     <BookmarkCheck className="w-4 h-4 shrink-0" />
                     <span className="truncate">Salva no histórico</span>
