@@ -7,6 +7,7 @@ import {
   Bell,
   BookmarkCheck,
   CalendarDays,
+  Check,
   Compass,
   Flame,
   Layers,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  Target,
   Ticket,
   User as UserIcon,
   X,
@@ -81,6 +83,11 @@ import {
   type SaveCombinedMultiplePayload,
   type SaveMultiplePayload,
 } from './components/SerieAMultipleCard.tsx';
+import {
+  FixtureTipBuilderModal,
+  type FixtureTipBuilderMode,
+  type SaveCustomFixtureSlipPayload,
+} from './components/FixtureTipBuilderModal.tsx';
 import type {
   AnalysisResponsePayload,
   AppGlobalConfig,
@@ -746,6 +753,10 @@ export default function App() {
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
 
   const [fixtures, setFixtures] = useState<SuggestedFixture[]>([]);
+  const [selectedFixtureKeys, setSelectedFixtureKeys] = useState<string[]>([]);
+  const [isFixtureTipModalOpen, setIsFixtureTipModalOpen] = useState(false);
+  const [fixtureTipModalMode, setFixtureTipModalMode] =
+    useState<FixtureTipBuilderMode>('multiple');
   const [isLoadingFixtures, setIsLoadingFixtures] = useState(false);
   const [fixturesError, setFixturesError] = useState<string | null>(null);
 
@@ -1658,6 +1669,71 @@ export default function App() {
           : payload.mode === 'same-game'
             ? 'Super Dica Combinada (mesmo jogo · modelo Poisson + ESPN)'
             : 'Super Dica Combinada multi-mercados (melhor margem de acerto)',
+    };
+    setMultipleHistory((prev) => [item, ...prev]);
+    void createUserMultiple(user.uid, item).catch((err) =>
+      setFirestoreError(err instanceof Error ? err : new Error(String(err)))
+    );
+  };
+
+  const getFixtureKey = useCallback((fx: SuggestedFixture): string => {
+    return `${fx.leagueSlug || 'world'}::${fx.homeTeam.toLowerCase()}::${fx.awayTeam.toLowerCase()}`;
+  }, []);
+
+  const selectedFixtures = useMemo(() => {
+    if (selectedFixtureKeys.length === 0) return [];
+    const keySet = new Set(selectedFixtureKeys);
+    return fixtures.filter((fx) => keySet.has(getFixtureKey(fx)));
+  }, [fixtures, selectedFixtureKeys, getFixtureKey]);
+
+  const handleToggleFixtureSelection = useCallback(
+    (fx: SuggestedFixture) => {
+      const key = getFixtureKey(fx);
+      setSelectedFixtureKeys((prev) => {
+        if (prev.includes(key)) {
+          return prev.filter((k) => k !== key);
+        }
+        if (prev.length >= 10) {
+          return prev;
+        }
+        return [...prev, key];
+      });
+    },
+    [getFixtureKey]
+  );
+
+  const handleOpenFixtureTipModal = (mode: FixtureTipBuilderMode) => {
+    if (selectedFixtures.length === 0) return;
+    setFixtureTipModalMode(mode);
+    setIsFixtureTipModalOpen(true);
+  };
+
+  const handleSaveCustomFixtureSlip = (payload: SaveCustomFixtureSlipPayload) => {
+    const user = requireVerifiedUserForHistory();
+    if (!user) return;
+    if (!payload.signature || savedSuperTipSignatures.has(payload.signature)) return;
+    const allTodayOrLive =
+      payload.legs.length > 0 &&
+      payload.legs.every((leg) => {
+        const label = (leg.dateLabel || '').toLowerCase();
+        return label.includes('hoje') || label.startsWith('ao vivo');
+      });
+    const item: MultipleHistoryItem = {
+      id: sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
+      tipSignature: payload.signature,
+      createdAt: new Date().toISOString(),
+      competition: payload.title,
+      leagueSlug: payload.leagueSlug || 'world',
+      dayFilter: allTodayOrLive ? 'today' : 'all',
+      legs: payload.legs.slice(0, 20),
+      combinedProbabilityPct: payload.combinedProbabilityPct,
+      totalOdd: payload.totalOdd,
+      stake: payload.stake,
+      potentialReturn: payload.potentialReturn,
+      status: 'pending',
+      betType: payload.betType,
+      source: 'tip',
+      notes: payload.notes,
     };
     setMultipleHistory((prev) => [item, ...prev]);
     void createUserMultiple(user.uid, item).catch((err) =>
@@ -2798,7 +2874,7 @@ export default function App() {
                     Confrontos sugeridos
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Apenas jogos ao vivo e próximas partidas agendadas. Toque para enviar ao Analisador em Modelos.
+                    Marque jogos para montar dicas (Simples, Múltipla ou Múltipla + Comb.) ou toque em Analisar para abrir em Modelos.
                   </p>
                 </div>
                 <button
@@ -2817,6 +2893,57 @@ export default function App() {
               {fixturesError && (
                 <div className="mb-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200">
                   {fixturesError}
+                </div>
+              )}
+
+              {selectedFixtures.length > 0 && (
+                <div className="mb-4 rounded-xl border border-emerald-300/80 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div className="flex items-center justify-between sm:justify-start gap-2.5 text-xs">
+                    <span className="font-bold text-emerald-900 dark:text-emerald-200 tabular-nums">
+                      {selectedFixtures.length}{' '}
+                      {selectedFixtures.length === 1
+                        ? 'jogo selecionado'
+                        : 'jogos selecionados'}
+                      <span className="font-normal text-emerald-700/80 dark:text-emerald-300/80 ml-1">
+                        (máx. 10)
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFixtureKeys([])}
+                      className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline underline-offset-2"
+                    >
+                      Limpar
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenFixtureTipModal('single')}
+                      className="min-h-[40px] px-2.5 sm:px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <Target className="w-3.5 h-3.5 shrink-0" />
+                      <span>Simples</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenFixtureTipModal('multiple')}
+                      className="min-h-[40px] px-2.5 sm:px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <Ticket className="w-3.5 h-3.5 shrink-0" />
+                      <span>Múltipla</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenFixtureTipModal('multiple_combined')}
+                      className="min-h-[40px] px-2 sm:px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <Layers className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden min-[420px]:inline">Múlt. + Comb.</span>
+                      <span className="min-[420px]:hidden">Combinada</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -2844,15 +2971,50 @@ export default function App() {
                     const isFixtureLive = fx.dateLabel
                       .toLowerCase()
                       .startsWith('ao vivo');
+                    const fxKey = getFixtureKey(fx);
+                    const isSelected = selectedFixtureKeys.includes(fxKey);
+                    const selectionLimitReached =
+                      !isSelected && selectedFixtureKeys.length >= 10;
+
                     return (
-                      <button
+                      <div
                         key={`${fx.homeTeam}-${fx.awayTeam}-${idx}`}
-                        type="button"
-                        onClick={() => handleSelectFixture(fx)}
-                        className="w-full p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 active:bg-slate-100 dark:active:bg-slate-800 flex flex-col gap-2.5 text-left transition-colors"
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={isSelected}
+                        onClick={() => {
+                          if (!selectionLimitReached) {
+                            handleToggleFixtureSelection(fx);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            if (!selectionLimitReached) {
+                              handleToggleFixtureSelection(fx);
+                            }
+                          }
+                        }}
+                        className={`w-full p-3.5 rounded-xl border flex flex-col gap-2.5 text-left transition-colors cursor-pointer select-none ${
+                          isSelected
+                            ? 'border-emerald-500 dark:border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/35 ring-1 ring-emerald-500/30'
+                            : selectionLimitReached
+                              ? 'border-slate-200/70 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 opacity-60 cursor-not-allowed'
+                              : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/70'
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
-                          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                          <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                            <span
+                              className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                                isSelected
+                                  ? 'bg-emerald-700 border-emerald-700 dark:bg-emerald-500 dark:border-emerald-500 text-white'
+                                  : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600'
+                              }`}
+                              aria-hidden="true"
+                            >
+                              {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                            </span>
                             <CompetitionFlag
                               leagueSlug={fx.leagueSlug}
                               competition={fx.competition}
@@ -2874,9 +3036,16 @@ export default function App() {
                               {fx.competition} · {fx.dateLabel}
                             </span>
                           </span>
-                          <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 shrink-0 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSelectFixture(fx);
+                            }}
+                            className="min-h-[28px] px-2 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/70 shrink-0 whitespace-nowrap transition-colors"
+                          >
                             Analisar
-                          </span>
+                          </button>
                         </div>
 
                         <div className="flex items-center justify-between gap-2 min-w-0 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -2904,12 +3073,24 @@ export default function App() {
                             />
                           </span>
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
               )}
             </section>
+
+            <FixtureTipBuilderModal
+              isOpen={isFixtureTipModalOpen}
+              initialMode={fixtureTipModalMode}
+              fixtures={selectedFixtures}
+              settings={settings}
+              savedSignatures={savedSuperTipSignatures}
+              canUseHistory={showHistoryMenu}
+              onClose={() => setIsFixtureTipModalOpen(false)}
+              onSaveSlip={handleSaveCustomFixtureSlip}
+              onAnalyzeSingleFixture={handleSelectFixture}
+            />
           </div>
         )}
 

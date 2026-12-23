@@ -1,10 +1,13 @@
 import type {
+  AnalysisResponsePayload,
   BettingMarketKey,
   DailyBetOddsMatch,
   LiveNextGoalMarket,
   MultipleHistoryItem,
   MultipleHistoryLeg,
+  PoissonModelResult,
   SerieAMultipleLeg,
+  SuggestedFixture,
   SuperCombinedLeg,
   SuperSameGameCombo,
   SuperTipMarketCategory,
@@ -1456,4 +1459,227 @@ export function buildSameGameCombosFromLegs(
       summary: `Combinada no mesmo jogo (${categoriesLabel}) com probabilidade conjunta na matriz de Poisson.`,
     };
   });
+}
+
+export function buildLegFromAnalysisPayload(
+  fixture: SuggestedFixture,
+  payload: AnalysisResponsePayload,
+  model: PoissonModelResult
+): SerieAMultipleLeg {
+  const { data } = payload;
+  const homeName = data.homeTeam?.name || fixture.homeTeam;
+  const awayName = data.awayTeam?.name || fixture.awayTeam;
+  const lambdaH = Math.max(0.15, model.expectedGoalsHome);
+  const lambdaA = Math.max(0.15, model.expectedGoalsAway);
+  const totalXg = lambdaH + lambdaA;
+  const minTeamXg = Math.min(lambdaH, lambdaA);
+
+  const homeDoubleChance = Math.min(96, model.homeWinPct + model.drawPct);
+  const awayDoubleChance = Math.min(96, model.awayWinPct + model.drawPct);
+  const under35Pct = Math.round(
+    Math.min(0.98, Math.max(0.02, poissonAtMost(totalXg, 3))) * 100
+  );
+  const under25Pct = Math.round(
+    Math.min(0.98, Math.max(0.02, 1 - model.over25Pct / 100)) * 100
+  );
+  const bttsNoPct = Math.round(
+    Math.min(0.98, Math.max(0.02, 1 - model.bttsPct / 100)) * 100
+  );
+
+  const homeLast5 = data.module1LastFive?.home;
+  const awayLast5 = data.module1LastFive?.away;
+  const homeStanding = data.module3Standings?.home;
+  const awayStanding = data.module3Standings?.away;
+  const homePosStr = homeStanding?.position ? `${homeStanding.position}º` : 'N/D';
+  const awayPosStr = awayStanding?.position ? `${awayStanding.position}º` : 'N/D';
+
+  const options: Array<{
+    marketLabel: string;
+    probabilityPct: number;
+    score: number;
+    rationale: string;
+  }> = [];
+
+  if (homeDoubleChance >= 68) {
+    options.push({
+      marketLabel: `Dupla chance: ${homeName} ou Empate`,
+      probabilityPct: homeDoubleChance,
+      score: homeDoubleChance + (homeDoubleChance >= 74 ? 9 : 6),
+      rationale: `${homeName} (${homePosStr}) soma ${homeLast5?.wins ?? 0}V-${homeLast5?.draws ?? 0}E nos últimos 5 jogos com ${homeDoubleChance}% de chance de pontuar.`,
+    });
+  }
+
+  if (awayDoubleChance >= 68) {
+    options.push({
+      marketLabel: `Dupla chance: ${awayName} ou Empate`,
+      probabilityPct: awayDoubleChance,
+      score: awayDoubleChance + (awayDoubleChance >= 74 ? 9 : 6),
+      rationale: `${awayName} (${awayPosStr}) soma ${awayLast5?.wins ?? 0}V-${awayLast5?.draws ?? 0}E nos últimos 5 jogos com ${awayDoubleChance}% de chance de sair invicto.`,
+    });
+  }
+
+  if (model.over15Pct >= 68 && totalXg >= 2.05) {
+    options.push({
+      marketLabel: 'Mais de 1,5 gols',
+      probabilityPct: model.over15Pct,
+      score: model.over15Pct + (model.over15Pct >= 75 ? 7 : 5),
+      rationale: `Tendência sólida de gols com soma de xG em ${totalXg.toFixed(2)} (${model.over15Pct}% na matriz de Poisson).`,
+    });
+  }
+
+  if (under35Pct >= 72 && totalXg <= 2.55) {
+    options.push({
+      marketLabel: 'Menos de 3,5 gols',
+      probabilityPct: under35Pct,
+      score: under35Pct + 4,
+      rationale: `Ritmo controlado (xG combinado ${totalXg.toFixed(2)}) projeta ${under35Pct}% de chance de até 3 gols.`,
+    });
+  }
+
+  if (
+    model.homeWinPct >= 62 &&
+    model.homeWinPct - model.awayWinPct >= 25 &&
+    model.homeWinPct - model.drawPct >= 18
+  ) {
+    options.push({
+      marketLabel: `Vitória ${homeName}`,
+      probabilityPct: model.homeWinPct,
+      score: model.homeWinPct + (model.homeWinPct >= 70 ? 2 : -3),
+      rationale: `Favoritismo claro de ${homeName} (${homePosStr}): xG ${lambdaH.toFixed(2)} × ${lambdaA.toFixed(2)}.`,
+    });
+  }
+
+  if (
+    model.awayWinPct >= 62 &&
+    model.awayWinPct - model.homeWinPct >= 25 &&
+    model.awayWinPct - model.drawPct >= 18
+  ) {
+    options.push({
+      marketLabel: `Vitória ${awayName}`,
+      probabilityPct: model.awayWinPct,
+      score: model.awayWinPct + (model.awayWinPct >= 70 ? 2 : -3),
+      rationale: `Superioridade de ${awayName} (${awayPosStr}): xG ${lambdaA.toFixed(2)} × ${lambdaH.toFixed(2)}.`,
+    });
+  }
+
+  if (model.over25Pct >= 64 && totalXg >= 2.85) {
+    options.push({
+      marketLabel: 'Mais de 2,5 gols',
+      probabilityPct: model.over25Pct,
+      score: model.over25Pct - 3,
+      rationale: `Alta projeção ofensiva (${totalXg.toFixed(2)} xG combinados).`,
+    });
+  }
+
+  if (under25Pct >= 64 && totalXg <= 2.02) {
+    options.push({
+      marketLabel: 'Menos de 2,5 gols',
+      probabilityPct: under25Pct,
+      score: under25Pct + 1,
+      rationale: `Equilíbrio defensivo com xG combinado contido em ${totalXg.toFixed(2)}.`,
+    });
+  }
+
+  if (model.bttsPct >= 64 && minTeamXg >= 1.1) {
+    options.push({
+      marketLabel: 'Ambas marcam: Sim',
+      probabilityPct: model.bttsPct,
+      score: model.bttsPct - 3,
+      rationale: `Ambos os ataques superam 1,10 xG (${lambdaH.toFixed(2)} e ${lambdaA.toFixed(2)}).`,
+    });
+  } else if (bttsNoPct >= 66 && minTeamXg <= 0.78) {
+    options.push({
+      marketLabel: 'Ambas marcam: Não',
+      probabilityPct: bttsNoPct,
+      score: bttsNoPct,
+      rationale: `Um dos ataques projeta baixo volume (${minTeamXg.toFixed(2)} xG).`,
+    });
+  }
+
+  if (options.length === 0) {
+    const fallbacks = [
+      {
+        marketLabel: `Dupla chance: ${homeName} ou Empate`,
+        probabilityPct: homeDoubleChance,
+        score: homeDoubleChance,
+        rationale: `Proteção do mando para ${homeName} (${homePosStr}) com cobertura do empate.`,
+      },
+      {
+        marketLabel: `Dupla chance: ${awayName} ou Empate`,
+        probabilityPct: awayDoubleChance,
+        score: awayDoubleChance,
+        rationale: `Proteção para ${awayName} (${awayPosStr}) pontuar fora de casa.`,
+      },
+      {
+        marketLabel: 'Mais de 1,5 gols',
+        probabilityPct: model.over15Pct,
+        score: model.over15Pct - 1,
+        rationale: `Soma projetada de ${totalXg.toFixed(2)} xG entre ${homeName} e ${awayName}.`,
+      },
+      {
+        marketLabel: 'Menos de 3,5 gols',
+        probabilityPct: under35Pct,
+        score: under35Pct - 1,
+        rationale: `Projeção moderada de ${totalXg.toFixed(2)} xG favorece até 3 gols.`,
+      },
+    ];
+    fallbacks.sort((a, b) => b.probabilityPct - a.probabilityPct);
+    options.push(fallbacks[0]);
+  }
+
+  options.sort((a, b) => b.score - a.score);
+  const best = options[0];
+
+  const hCards = data.module4Complementary?.home?.avgCards;
+  const aCards = data.module4Complementary?.away?.avgCards;
+  const hCorners = data.module4Complementary?.home?.avgCorners;
+  const aCorners = data.module4Complementary?.away?.avgCorners;
+
+  const expectedCardsTotal =
+    typeof hCards === 'number' && typeof aCards === 'number' && hCards + aCards > 0.5
+      ? Number((hCards + aCards).toFixed(1))
+      : null;
+  const expectedCornersTotal =
+    typeof hCorners === 'number' &&
+    typeof aCorners === 'number' &&
+    hCorners + aCorners > 3
+      ? Number((hCorners + aCorners).toFixed(1))
+      : null;
+
+  return {
+    eventId: `${fixture.leagueSlug || 'custom'}-${homeName}-${awayName}`.replace(
+      /\s+/g,
+      '-'
+    ).toLowerCase(),
+    leagueSlug: fixture.leagueSlug || 'world',
+    homeTeam: homeName,
+    awayTeam: awayName,
+    homeShortCode:
+      data.homeTeam?.shortCode ||
+      fixture.homeShortCode ||
+      homeName.slice(0, 3).toUpperCase(),
+    awayShortCode:
+      data.awayTeam?.shortCode ||
+      fixture.awayShortCode ||
+      awayName.slice(0, 3).toUpperCase(),
+    homeLogoUrl: data.homeTeam?.logoUrl || fixture.homeLogoUrl,
+    awayLogoUrl: data.awayTeam?.logoUrl || fixture.awayLogoUrl,
+    homeColor: data.homeTeam?.primaryColor || fixture.homeColor || '#0F766E',
+    awayColor: data.awayTeam?.primaryColor || fixture.awayColor || '#1D4ED8',
+    competition: data.competition || fixture.competition,
+    dateLabel: fixture.dateLabel || data.matchDateInfo || 'A definir',
+    marketLabel: best.marketLabel,
+    probabilityPct: best.probabilityPct,
+    expectedGoalsHome: Number(lambdaH.toFixed(2)),
+    expectedGoalsAway: Number(lambdaA.toFixed(2)),
+    expectedCardsTotal,
+    expectedCornersTotal,
+    rationale: best.rationale,
+    riskLevel:
+      best.probabilityPct >= 72
+        ? 'baixo'
+        : best.probabilityPct >= 58
+          ? 'moderado'
+          : 'alto',
+  };
 }
