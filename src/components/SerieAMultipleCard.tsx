@@ -862,7 +862,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
               onClick={onToggleAiTips}
               disabled={isLoading || isCalibratingAi}
               aria-pressed={aiTipsEnabled}
-              title="Ativar ou pausar calibração com IA sobre a situação atual dos campeonatos"
+              title="Calibrar as dicas com IA somente ao clicar neste botão"
               className={`min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-70 ${
                 aiTipsEnabled
                   ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
@@ -870,7 +870,13 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
               }`}
             >
               <Cpu className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">IA: {aiTipsEnabled ? 'Ativa' : 'Pausada'}</span>
+              <span className="truncate">
+                {isCalibratingAi
+                  ? 'Analisando IA...'
+                  : aiTipsEnabled
+                    ? 'IA: Ativa'
+                    : 'Usar IA'}
+              </span>
             </button>
 
             <button

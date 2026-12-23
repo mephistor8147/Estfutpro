@@ -760,15 +760,14 @@ export default function App() {
   const [isLoadingSuperTip, setIsLoadingSuperTip] = useState(true);
   const [superTipError, setSuperTipError] = useState<string | null>(null);
 
-  const [aiTipsEnabled, setAiTipsEnabled] = useState<boolean>(true);
-  const aiTipsEnabledRef = useRef<boolean>(true);
+  const [aiTipsEnabled, setAiTipsEnabled] = useState<boolean>(false);
+  const aiTipsEnabledRef = useRef<boolean>(false);
   aiTipsEnabledRef.current = aiTipsEnabled;
 
   const [isCalibratingMultipleAi, setIsCalibratingMultipleAi] = useState(false);
   const [multipleAiError, setMultipleAiError] = useState<string | null>(null);
   const aiMultipleSeqRef = useRef(0);
   const aiMultipleAbortRef = useRef<AbortController | null>(null);
-  const aiAutoCalibrateTimerRef = useRef<number | null>(null);
   const aiMultipleCooldownUntilRef = useRef<number>(0);
 
   const [isCalibratingSuperAi, setIsCalibratingSuperAi] = useState(false);
@@ -1069,11 +1068,7 @@ export default function App() {
         tipFeedbackByCompRef.current = updated;
         return updated;
       });
-      if (!aiTipsEnabledRef.current) {
-        aiTipsEnabledRef.current = true;
-        setAiTipsEnabled(true);
-      }
-      if (multipleTip && multipleTip.legs.length > 0) {
+      if (aiTipsEnabledRef.current && multipleTip && multipleTip.legs.length > 0) {
         void calibrateMultipleTipWithAi(multipleTip, true, nextPref);
       }
     },
@@ -1115,12 +1110,10 @@ export default function App() {
       dayFilter: MultipleDayFilter,
       forceRefresh = false
     ) => {
-      if (aiAutoCalibrateTimerRef.current !== null) {
-        window.clearTimeout(aiAutoCalibrateTimerRef.current);
-        aiAutoCalibrateTimerRef.current = null;
-      }
       aiMultipleAbortRef.current?.abort();
       aiMultipleSeqRef.current += 1;
+      aiTipsEnabledRef.current = false;
+      setAiTipsEnabled(false);
       setIsCalibratingMultipleAi(false);
       setMultipleAiError(null);
       setIsLoadingMultiple(true);
@@ -1145,21 +1138,6 @@ export default function App() {
         }
         const baseTip = json as SerieAMultipleTip;
         setMultipleTip(baseTip);
-        if (aiTipsEnabledRef.current && baseTip.legs.length > 0) {
-          if (Date.now() < aiMultipleCooldownUntilRef.current && !forceRefresh) {
-            setMultipleAiError(
-              'Limite temporário de consultas da IA atingido (429). Aguarde alguns instantes e clique em "Tentar calibrar com IA".'
-            );
-          } else {
-            const delayMs = forceRefresh ? 0 : 450;
-            aiAutoCalibrateTimerRef.current = window.setTimeout(() => {
-              aiAutoCalibrateTimerRef.current = null;
-              if (aiTipsEnabledRef.current) {
-                void calibrateMultipleTipWithAi(baseTip, forceRefresh);
-              }
-            }, delayMs);
-          }
-        }
       } catch (err: any) {
         setMultipleError(
           err?.message || 'Não foi possível carregar as dicas desta competição.'
@@ -1168,7 +1146,7 @@ export default function App() {
         setIsLoadingMultiple(false);
       }
     },
-    [calibrateMultipleTipWithAi]
+    []
   );
 
   const handleToggleAiTips = useCallback(() => {
@@ -1182,10 +1160,6 @@ export default function App() {
         void calibrateMultipleTipWithAi(multipleTip, false);
       }
     } else {
-      if (aiAutoCalibrateTimerRef.current !== null) {
-        window.clearTimeout(aiAutoCalibrateTimerRef.current);
-        aiAutoCalibrateTimerRef.current = null;
-      }
       aiMultipleAbortRef.current?.abort();
       aiMultipleSeqRef.current += 1;
       setIsCalibratingMultipleAi(false);
