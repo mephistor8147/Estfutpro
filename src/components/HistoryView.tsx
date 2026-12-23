@@ -36,7 +36,6 @@ import {
 } from '../lib/sportsbookEngine.ts';
 import { BetSlipUploadModal } from './BetSlipUploadModal.tsx';
 import { CompetitionFlag } from './CompetitionFlag.tsx';
-import { MiniPitch } from './MiniPitch.tsx';
 import { TeamCrest } from './TeamCrest.tsx';
 import type {
   DailyBetOddsMatch,
@@ -45,6 +44,7 @@ import type {
   MultipleLegStatus,
   MultipleTipStatus,
   PredictionHistoryItem,
+  SuperTipMarketCategory,
 } from '../types/football.ts';
 
 interface HistoryViewProps {
@@ -101,6 +101,156 @@ function normalizeTextSimple(str: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+}
+
+function getCategoryDefaultLabel(category: SuperTipMarketCategory): string {
+  switch (category) {
+    case 'result':
+      return 'Resultado';
+    case 'goals':
+      return 'Gols';
+    case 'btts':
+      return 'Ambas marcam';
+    case 'cards':
+      return 'Cartões';
+    case 'corners':
+      return 'Escanteios';
+  }
+}
+
+function inferLegCategory(leg: MultipleHistoryLeg): {
+  category: SuperTipMarketCategory;
+  label: string;
+} {
+  if (leg.category) {
+    return {
+      category: leg.category,
+      label: leg.categoryLabel || getCategoryDefaultLabel(leg.category),
+    };
+  }
+  const m = normalizeTextSimple(leg.marketLabel);
+  if (/(cart|card)/.test(m)) return { category: 'cards', label: 'Cartões' };
+  if (/(escanteio|corner)/.test(m)) return { category: 'corners', label: 'Escanteios' };
+  if (/(ambas marcam|ambos marcam|btts)/.test(m)) {
+    return { category: 'btts', label: 'Ambas marcam' };
+  }
+  if (/(mais de|menos de|over|under|\bgol)/.test(m)) {
+    return { category: 'goals', label: 'Gols' };
+  }
+  return { category: 'result', label: 'Resultado' };
+}
+
+function getCategoryBadgeClass(category: SuperTipMarketCategory): string {
+  switch (category) {
+    case 'result':
+      return 'bg-emerald-100/90 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300';
+    case 'goals':
+      return 'bg-sky-100/90 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300';
+    case 'btts':
+      return 'bg-violet-100/90 dark:bg-violet-950/80 text-violet-800 dark:text-violet-300';
+    case 'cards':
+      return 'bg-amber-100/90 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300';
+    case 'corners':
+      return 'bg-cyan-100/90 dark:bg-cyan-950/80 text-cyan-800 dark:text-cyan-300';
+  }
+}
+
+function getMatchGroupKey(leg: MultipleHistoryLeg): string {
+  if (leg.eventId && leg.eventId.trim()) {
+    return `id::${leg.eventId.trim()}`;
+  }
+  return `teams::${normalizeTextSimple(leg.homeTeam)}|${normalizeTextSimple(leg.awayTeam)}`;
+}
+
+function shouldGroupSlipByMatch(item: MultipleHistoryItem): boolean {
+  if (item.legs.length < 2) return false;
+  if (
+    item.tipSignature.startsWith('multi-sg-combo::') ||
+    item.tipSignature.includes('super-same-game') ||
+    normalizeTextSimple(item.competition).includes('multipla + combinada') ||
+    item.betType === 'sgp'
+  ) {
+    return true;
+  }
+  const seen = new Set<string>();
+  for (const leg of item.legs) {
+    const key = getMatchGroupKey(leg);
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
+interface GroupedMatchCombo {
+  key: string;
+  firstLeg: MultipleHistoryLeg;
+  entries: Array<{ leg: MultipleHistoryLeg; legIdx: number }>;
+  expectedCardsTotal: number | null;
+  expectedCornersTotal: number | null;
+  comboCombinedProbabilityPct: number;
+  hasSavedJointProb: boolean;
+}
+
+function groupLegsByMatch(legs: MultipleHistoryLeg[]): GroupedMatchCombo[] {
+  const groups: GroupedMatchCombo[] = [];
+  const byKey = new Map<string, GroupedMatchCombo>();
+
+  legs.forEach((leg, legIdx) => {
+    const key = getMatchGroupKey(leg);
+    let group = byKey.get(key);
+    if (!group) {
+      group = {
+        key,
+        firstLeg: leg,
+        entries: [],
+        expectedCardsTotal: null,
+        expectedCornersTotal: null,
+        comboCombinedProbabilityPct: 0,
+        hasSavedJointProb: false,
+      };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    group.entries.push({ leg, legIdx });
+    if (
+      group.expectedCardsTotal === null &&
+      typeof leg.expectedCardsTotal === 'number' &&
+      leg.expectedCardsTotal > 0
+    ) {
+      group.expectedCardsTotal = leg.expectedCardsTotal;
+    }
+    if (
+      group.expectedCornersTotal === null &&
+      typeof leg.expectedCornersTotal === 'number' &&
+      leg.expectedCornersTotal > 0
+    ) {
+      group.expectedCornersTotal = leg.expectedCornersTotal;
+    }
+    if (
+      !group.hasSavedJointProb &&
+      typeof leg.comboCombinedProbabilityPct === 'number' &&
+      leg.comboCombinedProbabilityPct > 0
+    ) {
+      group.comboCombinedProbabilityPct = leg.comboCombinedProbabilityPct;
+      group.hasSavedJointProb = true;
+    }
+  });
+
+  for (const group of groups) {
+    if (!group.hasSavedJointProb) {
+      const probs = group.entries
+        .map(({ leg }) => leg.probabilityPct)
+        .filter((p) => typeof p === 'number' && p > 0);
+      if (probs.length > 0) {
+        const product = probs.reduce((acc, p) => acc * (p / 100), 1);
+        const rawPct = product * 100;
+        group.comboCombinedProbabilityPct =
+          rawPct >= 1 ? Math.round(rawPct) : Math.max(0.1, Number(rawPct.toFixed(1)));
+      }
+    }
+  }
+
+  return groups;
 }
 
 function getLiveLegPartialSignal(
@@ -613,8 +763,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </span>
       </div>
 
-      {/* Sub-navigation Switcher + Primary Import CTA */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      {/* Sub-navigation Switcher + Reorganized Primary Actions */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div
           role="tablist"
           aria-label="Seções do histórico"
@@ -625,7 +775,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             role="tab"
             aria-selected={section === 'multiple'}
             onClick={() => setSection('multiple')}
-            className={`min-h-[44px] px-2 sm:px-4 py-2 rounded-lg text-[11px] min-[380px]:text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors min-w-0 tabular-nums ${
+            className={`min-h-[42px] px-2.5 sm:px-4 py-2 rounded-lg text-[11px] min-[380px]:text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors min-w-0 tabular-nums ${
               section === 'multiple'
                 ? 'bg-emerald-700 dark:bg-emerald-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -640,7 +790,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             role="tab"
             aria-selected={section === 'analysis'}
             onClick={() => setSection('analysis')}
-            className={`min-h-[44px] px-2 sm:px-4 py-2 rounded-lg text-[11px] min-[380px]:text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors min-w-0 tabular-nums ${
+            className={`min-h-[42px] px-2.5 sm:px-4 py-2 rounded-lg text-[11px] min-[380px]:text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors min-w-0 tabular-nums ${
               section === 'analysis'
                 ? 'bg-emerald-700 dark:bg-emerald-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -651,14 +801,36 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsUploadModalOpen(true)}
-          className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
-        >
-          <ImagePlus className="w-4 h-4 shrink-0" />
-          <span>Importar bilhete</span>
-        </button>
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0">
+          {(multipleHistory.length > 0 || history.length > 0) && (
+            <button
+              type="button"
+              onClick={onCheckMultipleResults}
+              disabled={isCheckingMultipleResults}
+              className="min-h-[42px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
+            >
+              {isCheckingMultipleResults ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate">Atualizar placares</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setIsUploadModalOpen(true)}
+            className={`${
+              multipleHistory.length > 0 || history.length > 0
+                ? ''
+                : 'col-span-2'
+            } min-h-[42px] px-3 sm:px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap`}
+          >
+            <ImagePlus className="w-4 h-4 shrink-0" />
+            <span className="truncate">Importar bilhete</span>
+          </button>
+        </div>
       </div>
 
       {section === 'multiple' ? (
@@ -698,22 +870,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   </div>
                 )}
               </div>
-
-              {multipleHistory.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onCheckMultipleResults}
-                  disabled={isCheckingMultipleResults}
-                  className="w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-                >
-                  {isCheckingMultipleResults ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>Atualizar placares</span>
-                </button>
-              )}
             </div>
 
             {multipleCheckMessage && (
@@ -782,7 +938,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </div>
 
             {multipleHistory.length > 0 && (
-              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
                 {(
                   [
                     { id: 'all', label: `Todas (${multipleHistory.length})` },
@@ -797,7 +953,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setMultipleFilter(tab.id)}
-                    className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
                       multipleFilter === tab.id
                         ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -875,6 +1031,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                           {item.betType === 'sgp' ? 'Criar Aposta (SGP) · ' : ''}
+                          {shouldGroupSlipByMatch(item) && (
+                            <>
+                              {groupLegsByMatch(item.legs).length}{' '}
+                              {groupLegsByMatch(item.legs).length === 1 ? 'jogo' : 'jogos'} ·{' '}
+                            </>
+                          )}
                           {item.legs.length} {item.legs.length === 1 ? 'seleção' : 'seleções'}
                           {item.combinedProbabilityPct > 0 && (
                             <>
@@ -1092,6 +1254,369 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     )}
 
                     {/* Legs Breakdown */}
+                    {shouldGroupSlipByMatch(item) ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                        {groupLegsByMatch(item.legs).map((group, groupIdx) => {
+                          const leg = group.firstLeg;
+                          const allEntriesCancelled = group.entries.every(
+                            ({ leg: entryLeg }) =>
+                              entryLeg.status === 'cancelled' ||
+                              entryLeg.liveScore?.state === 'cancelled' ||
+                              isCancelledStatusDetail(entryLeg.liveScore?.statusDetail)
+                          );
+                          const liveEntry = group.entries.find(
+                            ({ leg: entryLeg }) =>
+                              entryLeg.status !== 'cancelled' &&
+                              entryLeg.liveScore?.state === 'in'
+                          )?.leg;
+                          const postEntry = group.entries.find(
+                            ({ leg: entryLeg }) =>
+                              entryLeg.status !== 'cancelled' &&
+                              (entryLeg.liveScore?.state === 'post' ||
+                                entryLeg.actualScore !== undefined)
+                          )?.leg;
+                          const isLive = !allEntriesCancelled && Boolean(liveEntry);
+                          const isPost =
+                            !allEntriesCancelled && !isLive && Boolean(postEntry);
+                          const scoreSource = liveEntry ?? postEntry ?? leg;
+                          const displayScore = allEntriesCancelled
+                            ? null
+                            : isLive && scoreSource.liveScore
+                              ? {
+                                  homeGoals: scoreSource.liveScore.homeGoals,
+                                  awayGoals: scoreSource.liveScore.awayGoals,
+                                }
+                              : scoreSource.actualScore
+                                ? {
+                                    homeGoals: scoreSource.actualScore.homeGoals,
+                                    awayGoals: scoreSource.actualScore.awayGoals,
+                                  }
+                                : scoreSource.liveScore?.state === 'post'
+                                  ? {
+                                      homeGoals: scoreSource.liveScore.homeGoals,
+                                      awayGoals: scoreSource.liveScore.awayGoals,
+                                    }
+                                  : null;
+
+                          const statusLabel = allEntriesCancelled
+                            ? scoreSource.liveScore?.statusDetail || 'Cancelada (Adiado)'
+                            : isLive
+                              ? scoreSource.liveScore?.statusDetail || 'Em andamento'
+                              : isPost
+                                ? scoreSource.liveScore?.statusDetail ||
+                                  scoreSource.actualScore?.statusDetail ||
+                                  'Finalizado'
+                                : scoreSource.liveScore?.statusDetail || leg.dateLabel;
+
+                          const hasXg =
+                            leg.expectedGoalsHome > 0 || leg.expectedGoalsAway > 0;
+                          const hasMetaLine =
+                            hasXg ||
+                            group.expectedCardsTotal !== null ||
+                            group.expectedCornersTotal !== null;
+
+                          return (
+                            <article
+                              key={`${item.id}-group-${group.key}-${groupIdx}`}
+                              className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${
+                                allEntriesCancelled
+                                  ? 'border-slate-300/90 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900/70'
+                                  : isLive
+                                    ? 'border-rose-200 dark:border-rose-900/70 bg-rose-50/25 dark:bg-rose-950/15'
+                                    : 'border-emerald-200/80 dark:border-emerald-900/70 bg-slate-50/70 dark:bg-slate-950/60'
+                              }`}
+                            >
+                              <div className="space-y-2.5 min-w-0">
+                                {/* Top header: competition + match status */}
+                                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                  <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                                    <CompetitionFlag
+                                      leagueSlug={leg.leagueSlug || item.leagueSlug}
+                                      competition={leg.competition || item.competition}
+                                      size="sm"
+                                    />
+                                    <span className="truncate font-medium">
+                                      Jogo {groupIdx + 1}
+                                      {leg.competition ? ` · ${leg.competition}` : ''}
+                                    </span>
+                                  </span>
+
+                                  {allEntriesCancelled ? (
+                                    <span className="inline-flex items-center gap-1 font-bold text-slate-700 dark:text-slate-200 bg-slate-200/80 dark:bg-slate-800 px-2 py-0.5 rounded-md shrink-0 whitespace-nowrap">
+                                      <Ban className="w-3 h-3 shrink-0" />
+                                      <span>{statusLabel}</span>
+                                    </span>
+                                  ) : isLive ? (
+                                    <span className="inline-flex items-center gap-1.5 font-bold text-rose-600 dark:text-rose-400 shrink-0 tabular-nums whitespace-nowrap">
+                                      <span
+                                        className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                      <span>AO VIVO · {statusLabel}</span>
+                                    </span>
+                                  ) : isPost ? (
+                                    <span className="font-semibold text-slate-600 dark:text-slate-300 shrink-0 whitespace-nowrap">
+                                      {statusLabel}
+                                    </span>
+                                  ) : (
+                                    <span className="shrink-0 whitespace-nowrap tabular-nums">
+                                      {statusLabel}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* Stats line matching Dicas screenshot (cart. · esc. / xG) */}
+                                {hasMetaLine && (
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                    {group.expectedCardsTotal !== null && (
+                                      <span>
+                                        {group.expectedCardsTotal.toFixed(1).replace('.', ',')} cart.
+                                      </span>
+                                    )}
+                                    {group.expectedCardsTotal !== null &&
+                                      group.expectedCornersTotal !== null && (
+                                        <span aria-hidden="true">·</span>
+                                      )}
+                                    {group.expectedCornersTotal !== null && (
+                                      <span>
+                                        {group.expectedCornersTotal.toFixed(1).replace('.', ',')} esc.
+                                      </span>
+                                    )}
+                                    {(group.expectedCardsTotal !== null ||
+                                      group.expectedCornersTotal !== null) &&
+                                      hasXg && <span aria-hidden="true">·</span>}
+                                    {hasXg && (
+                                      <span>
+                                        xG {leg.expectedGoalsHome.toFixed(1)}–{leg.expectedGoalsAway.toFixed(1)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+
+                                {/* 2-Row Team Scoreboard */}
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 min-w-0">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <TeamCrest
+                                        name={leg.homeTeam}
+                                        shortCode={leg.homeShortCode}
+                                        primaryColor={leg.homeColor || '#0F766E'}
+                                        secondaryColor="#FFFFFF"
+                                        logoUrl={leg.homeLogoUrl}
+                                        size="xs"
+                                      />
+                                      <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                                        {leg.homeTeam}
+                                      </span>
+                                    </div>
+                                    {displayScore && (
+                                      <span
+                                        className={`font-mono text-sm font-bold tabular-nums shrink-0 min-w-[26px] text-center px-1.5 py-0.5 rounded-md ${
+                                          isLive
+                                            ? 'bg-rose-100/80 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                                            : 'bg-slate-200/70 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                                        }`}
+                                      >
+                                        {displayScore.homeGoals}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center justify-between gap-2 min-w-0">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <TeamCrest
+                                        name={leg.awayTeam}
+                                        shortCode={leg.awayShortCode}
+                                        primaryColor={leg.awayColor || '#1D4ED8'}
+                                        secondaryColor="#FFFFFF"
+                                        logoUrl={leg.awayLogoUrl}
+                                        size="xs"
+                                      />
+                                      <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                                        {leg.awayTeam}
+                                      </span>
+                                    </div>
+                                    {displayScore && (
+                                      <span
+                                        className={`font-mono text-sm font-bold tabular-nums shrink-0 min-w-[26px] text-center px-1.5 py-0.5 rounded-md ${
+                                          isLive
+                                            ? 'bg-rose-100/80 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                                            : 'bg-slate-200/70 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                                        }`}
+                                      >
+                                        {displayScore.awayGoals}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Stacked combined market picks */}
+                                <div className="space-y-1.5 pt-1">
+                                  {group.entries.map(({ leg: pick, legIdx }) => {
+                                    const isPickCancelled =
+                                      pick.status === 'cancelled' ||
+                                      pick.liveScore?.state === 'cancelled' ||
+                                      isCancelledStatusDetail(pick.liveScore?.statusDetail);
+                                    const meta = inferLegCategory(pick);
+                                    const liveSignal = getLiveLegPartialSignal(pick);
+
+                                    return (
+                                      <div
+                                        key={`${item.id}-${legIdx}`}
+                                        className={`rounded-lg border px-2.5 py-2 space-y-1.5 ${
+                                          isPickCancelled
+                                            ? 'border-slate-300/80 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900/60'
+                                            : pick.status === 'won'
+                                              ? 'border-emerald-300/80 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/25'
+                                              : pick.status === 'lost'
+                                                ? 'border-rose-300/80 dark:border-rose-800/80 bg-rose-50/40 dark:bg-rose-950/25'
+                                                : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/80'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span
+                                            className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${getCategoryBadgeClass(
+                                              meta.category
+                                            )}`}
+                                          >
+                                            {meta.label}
+                                          </span>
+                                          <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                                            {pick.probabilityPct > 0 ? `${pick.probabilityPct}%` : ''}
+                                            {pick.probabilityPct > 0 && pick.odd > 1 ? ' · ' : ''}
+                                            {pick.odd > 1 ? `@${pick.odd.toFixed(2)}` : ''}
+                                          </span>
+                                        </div>
+
+                                        <p
+                                          className={`text-xs font-semibold leading-snug ${
+                                            isPickCancelled
+                                              ? 'text-slate-500 dark:text-slate-400 line-through'
+                                              : 'text-emerald-700 dark:text-emerald-400'
+                                          }`}
+                                        >
+                                          {pick.marketLabel}
+                                        </p>
+
+                                        {isPickCancelled ? (
+                                          <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                            Anulada · Odd 1.00
+                                          </p>
+                                        ) : (
+                                          <>
+                                            {(meta.category === 'cards' ||
+                                              meta.category === 'corners') &&
+                                              pick.statHighlight && (
+                                                <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                                                  {pick.statHighlight}
+                                                </p>
+                                              )}
+                                            {liveSignal && (
+                                              <p
+                                                className={`text-[10px] font-semibold ${
+                                                  liveSignal.positive
+                                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                                    : 'text-amber-700 dark:text-amber-400'
+                                                }`}
+                                              >
+                                                {liveSignal.label}
+                                              </p>
+                                            )}
+                                          </>
+                                        )}
+
+                                        {item.status !== 'cashed_out' && (
+                                          <div
+                                            role="group"
+                                            aria-label={`Resultado de ${pick.marketLabel} (${pick.homeTeam} × ${pick.awayTeam})`}
+                                            className="grid grid-cols-4 gap-1 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70"
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onUpdateMultipleLegStatus(item.id, legIdx, 'won')
+                                              }
+                                              className={`min-h-[28px] px-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                                                pick.status === 'won'
+                                                  ? 'bg-emerald-700 text-white'
+                                                  : 'bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                              }`}
+                                            >
+                                              Acerto
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onUpdateMultipleLegStatus(item.id, legIdx, 'lost')
+                                              }
+                                              className={`min-h-[28px] px-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                                                pick.status === 'lost'
+                                                  ? 'bg-rose-700 text-white'
+                                                  : 'bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                                              }`}
+                                            >
+                                              Perda
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onUpdateMultipleLegStatus(
+                                                  item.id,
+                                                  legIdx,
+                                                  'cancelled'
+                                                )
+                                              }
+                                              className={`min-h-[28px] px-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                                                pick.status === 'cancelled'
+                                                  ? 'bg-slate-600 text-white dark:bg-slate-500'
+                                                  : 'bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                              }`}
+                                            >
+                                              Canc.
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onUpdateMultipleLegStatus(
+                                                  item.id,
+                                                  legIdx,
+                                                  'pending'
+                                                )
+                                              }
+                                              className={`min-h-[28px] px-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                                                pick.status === 'pending'
+                                                  ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900'
+                                                  : 'bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                              }`}
+                                            >
+                                              Pend.
+                                            </button>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {/* Bottom joint probability bar matching Dicas screenshot */}
+                              {group.comboCombinedProbabilityPct > 0 && (
+                                <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 px-2.5 py-1.5 text-[11px] tabular-nums">
+                                  <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                                    {group.hasSavedJointProb
+                                      ? 'Prob. conjunta (Poisson)'
+                                      : 'Prob. combinada'}
+                                  </span>
+                                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                                    {group.comboCombinedProbabilityPct}%
+                                  </span>
+                                </div>
+                              )}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                       {item.legs.map((leg, legIdx) => {
                         const isLegCancelled =
@@ -1182,35 +1707,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                   </span>
                                 )}
                               </div>
-
-                              {/* Mini Campo da Partida */}
-                              <MiniPitch
-                                variant="compact"
-                                homeTeam={{
-                                  name: leg.homeTeam,
-                                  shortCode: leg.homeShortCode,
-                                  primaryColor: leg.homeColor,
-                                  logoUrl: leg.homeLogoUrl,
-                                }}
-                                awayTeam={{
-                                  name: leg.awayTeam,
-                                  shortCode: leg.awayShortCode,
-                                  primaryColor: leg.awayColor,
-                                  logoUrl: leg.awayLogoUrl,
-                                }}
-                                expectedGoalsHome={
-                                  leg.expectedGoalsHome > 0 || leg.expectedGoalsAway > 0
-                                    ? leg.expectedGoalsHome
-                                    : null
-                                }
-                                expectedGoalsAway={
-                                  leg.expectedGoalsHome > 0 || leg.expectedGoalsAway > 0
-                                    ? leg.expectedGoalsAway
-                                    : null
-                                }
-                                score={displayScore}
-                                isLive={isLive}
-                              />
 
                               {/* 2-Row Team Scoreboard */}
                               <div className="space-y-1.5">
@@ -1305,14 +1801,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             <div
                               role="group"
                               aria-label={`Resultado de ${leg.homeTeam} × ${leg.awayTeam}`}
-                              className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80"
+                              className="grid grid-cols-2 min-[380px]:grid-cols-4 gap-1 pt-2 border-t border-slate-200/60 dark:border-slate-800/80"
                             >
                               <button
                                 type="button"
                                 onClick={() =>
                                   onUpdateMultipleLegStatus(item.id, legIdx, 'won')
                                 }
-                                className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                className={`min-h-[36px] px-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
                                   leg.status === 'won'
                                     ? 'bg-emerald-700 text-white'
                                     : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
@@ -1325,7 +1821,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                 onClick={() =>
                                   onUpdateMultipleLegStatus(item.id, legIdx, 'lost')
                                 }
-                                className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                className={`min-h-[36px] px-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
                                   leg.status === 'lost'
                                     ? 'bg-rose-700 text-white'
                                     : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/40'
@@ -1338,7 +1834,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                 onClick={() =>
                                   onUpdateMultipleLegStatus(item.id, legIdx, 'cancelled')
                                 }
-                                className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                className={`min-h-[36px] px-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
                                   leg.status === 'cancelled'
                                     ? 'bg-slate-600 text-white dark:bg-slate-500'
                                     : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1351,7 +1847,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                 onClick={() =>
                                   onUpdateMultipleLegStatus(item.id, legIdx, 'pending')
                                 }
-                                className={`min-h-[44px] px-1.5 sm:px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                className={`min-h-[36px] px-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
                                   leg.status === 'pending'
                                     ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900'
                                     : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1365,9 +1861,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         );
                       })}
                     </div>
+                    )}
 
                     {/* Whole-Slip Actions */}
-                    <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
                       {item.status === 'cashed_out' ? (
                         <div className="text-xs font-medium text-sky-700 dark:text-sky-400 flex items-center gap-1.5 flex-1">
                           <Wallet className="w-4 h-4 shrink-0" />
@@ -1384,45 +1881,53 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           </span>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-2 min-[480px]:flex min-[480px]:flex-wrap items-center gap-1.5 w-full sm:w-auto flex-1">
+                        <div
+                          role="group"
+                          aria-label="Definir status do bilhete"
+                          className={`grid gap-1 p-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 w-full md:w-auto ${
+                            item.status !== 'pending'
+                              ? 'grid-cols-2 min-[460px]:grid-cols-4 md:inline-flex'
+                              : 'grid-cols-3 md:inline-flex'
+                          }`}
+                        >
                           <button
                             type="button"
                             onClick={() => onResolveMultipleTip(item.id, 'won')}
-                            className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center transition-colors whitespace-nowrap ${
+                            className={`min-h-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap ${
                               item.status === 'won'
-                                ? 'border-emerald-700 bg-emerald-700 text-white'
-                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                ? 'bg-emerald-700 text-white shadow-xs'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
                             }`}
                           >
-                            Marcar Acerto
+                            Acerto
                           </button>
                           <button
                             type="button"
                             onClick={() => onResolveMultipleTip(item.id, 'lost')}
-                            className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center transition-colors whitespace-nowrap ${
+                            className={`min-h-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap ${
                               item.status === 'lost'
-                                ? 'border-rose-700 bg-rose-700 text-white'
-                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                                ? 'bg-rose-700 text-white shadow-xs'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/40'
                             }`}
                           >
-                            Marcar Perda
+                            Perda
                           </button>
                           <button
                             type="button"
                             onClick={() => onResolveMultipleTip(item.id, 'cancelled')}
-                            className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center transition-colors whitespace-nowrap ${
+                            className={`min-h-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap ${
                               item.status === 'cancelled'
-                                ? 'border-slate-600 bg-slate-600 text-white'
-                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                                ? 'bg-slate-600 text-white shadow-xs'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700'
                             }`}
                           >
-                            Marcar Cancelada
+                            Cancelada
                           </button>
                           {item.status !== 'pending' && (
                             <button
                               type="button"
                               onClick={() => onResolveMultipleTip(item.id, 'pending')}
-                              className="col-span-2 min-[480px]:col-span-1 min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 inline-flex items-center justify-center transition-colors whitespace-nowrap"
+                              className="min-h-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 inline-flex items-center justify-center transition-colors whitespace-nowrap"
                             >
                               Reabrir
                             </button>
@@ -1430,26 +1935,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-center gap-1.5 w-full sm:w-auto shrink-0">
+                      <div className="flex items-center gap-2 w-full md:w-auto shrink-0">
                         <button
                           type="button"
                           onClick={() => handleShareMultipleResult(item)}
                           disabled={generatingShareId === item.id}
-                          className="flex-1 sm:flex-initial min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
+                          className="flex-1 md:flex-initial min-h-[42px] px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
                         >
                           {generatingShareId === item.id ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                           ) : (
                             <Share2 className="w-3.5 h-3.5 shrink-0" />
                           )}
-                          <span>Compartilhar resultado</span>
+                          <span>Compartilhar</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => onDeleteMultipleItem(item.id)}
                           aria-label="Excluir dica salva"
-                          className="min-h-[44px] min-w-[44px] rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors shrink-0"
+                          title="Excluir dica salva"
+                          className="min-h-[42px] min-w-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-200 dark:hover:border-rose-900/70 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors shrink-0"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1500,22 +2006,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   </div>
                 )}
               </div>
-
-              {history.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onCheckMultipleResults}
-                  disabled={isCheckingMultipleResults}
-                  className="w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-                >
-                  {isCheckingMultipleResults ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>Atualizar placares</span>
-                </button>
-              )}
             </div>
 
             {multipleCheckMessage && (
@@ -1560,11 +2050,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </div>
 
             {leagues.length > 1 && (
-              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
                 <button
                   type="button"
                   onClick={() => setFilterLeague('all')}
-                  className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
                     filterLeague === 'all'
                       ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -1577,7 +2067,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     key={league}
                     type="button"
                     onClick={() => setFilterLeague(league)}
-                    className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       filterLeague === league
                         ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -1709,20 +2199,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         ) : null}
                       </div>
 
-                      {/* Mini Campo da Análise */}
-                      <MiniPitch
-                        variant="compact"
-                        homeTeam={item.homeTeam}
-                        awayTeam={item.awayTeam}
-                        expectedGoalsHome={item.expectedGoalsHome}
-                        expectedGoalsAway={item.expectedGoalsAway}
-                        homeWinPct={item.predictedHomePct}
-                        drawPct={item.predictedDrawPct}
-                        awayWinPct={item.predictedAwayPct}
-                        score={shownScore}
-                        isLive={isLive}
-                      />
-
                       {/* 2-Row Team Scoreboard for 1X2 Analysis */}
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2 min-w-0">
@@ -1853,50 +2329,51 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       </div>
                     ) : (
                       <>
-                        <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
                             <button
                               type="button"
                               onClick={() => startEdit(item)}
-                              className="flex-1 sm:flex-initial min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                              className={`${
+                                item.snapshot ? '' : 'col-span-2'
+                              } min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap`}
                             >
                               <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {hasResult ? 'Editar placar' : 'Registrar placar real'}
-                              </span>
+                              <span>{hasResult ? 'Editar placar' : 'Registrar placar'}</span>
                             </button>
 
                             {item.snapshot && (
                               <button
                                 type="button"
                                 onClick={() => onLoadSnapshot(item)}
-                                className="flex-1 sm:flex-initial min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200/80 dark:border-emerald-800 inline-flex items-center justify-center whitespace-nowrap"
+                                className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200/80 dark:border-emerald-800 inline-flex items-center justify-center whitespace-nowrap"
                               >
                                 Abrir análise
                               </button>
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1.5 w-full sm:w-auto shrink-0">
+                          <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
                             <button
                               type="button"
                               onClick={() => handleShareAnalysisResult(item)}
                               disabled={generatingShareId === item.id}
-                              className="flex-1 sm:flex-initial min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
+                              className="flex-1 sm:flex-initial min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
                             >
                               {generatingShareId === item.id ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                               ) : (
                                 <Share2 className="w-3.5 h-3.5 shrink-0" />
                               )}
-                              <span>Compartilhar resultado</span>
+                              <span>Compartilhar</span>
                             </button>
 
                             <button
                               type="button"
                               onClick={() => onDeleteItem(item.id)}
                               aria-label="Excluir previsão"
-                              className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors shrink-0"
+                              title="Excluir previsão"
+                              className="min-h-[40px] min-w-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-200 dark:hover:border-rose-900/70 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors shrink-0"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>

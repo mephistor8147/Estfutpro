@@ -31,7 +31,6 @@ import {
   type SgpLegCandidate,
 } from '../lib/sportsbookEngine.ts';
 import { formatBrlCurrency } from '../lib/shareMultipleImage.ts';
-import { MiniPitch } from './MiniPitch.tsx';
 
 export interface BetSlipSelection {
   match: DailyBetOddsMatch;
@@ -1566,9 +1565,8 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Times + Mini Campo */}
-                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                    <div className="sm:col-span-7 space-y-2 min-w-0">
+                  {/* Times */}
+                  <div className="mt-3 space-y-2 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <TeamAvatar
@@ -1660,36 +1658,6 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                           </button>
                         </div>
                       </div>
-                    </div>
-
-                    <div className="sm:col-span-5">
-                      <MiniPitch
-                        variant="compact"
-                        homeTeam={{
-                          name: match.homeTeam,
-                          shortCode: match.homeShortCode,
-                          primaryColor: match.homeColor,
-                        }}
-                        awayTeam={{
-                          name: match.awayTeam,
-                          shortCode: match.awayShortCode,
-                          primaryColor: match.awayColor,
-                        }}
-                        expectedGoalsHome={match.expectedGoalsHome}
-                        expectedGoalsAway={match.expectedGoalsAway}
-                        score={
-                          match.state === 'in' &&
-                          match.homeScore !== undefined &&
-                          match.awayScore !== undefined
-                            ? {
-                                homeGoals: match.homeScore,
-                                awayGoals: match.awayScore,
-                              }
-                            : null
-                        }
-                        isLive={match.state === 'in'}
-                      />
-                    </div>
                   </div>
 
                   {/* Abas de mercado por confronto */}

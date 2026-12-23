@@ -24,7 +24,6 @@ import {
 } from 'lucide-react';
 import { MULTIPLE_COMPETITIONS } from '../lib/competitions.ts';
 import { CompetitionFlag } from './CompetitionFlag.tsx';
-import { MiniPitch } from './MiniPitch.tsx';
 import { TeamCrest } from './TeamCrest.tsx';
 import {
   buildSuperCombinedWhatsappText,
@@ -65,7 +64,7 @@ export interface SaveCombinedMultiplePayload {
   stake: number;
   potentialReturn: number;
   combinedProbabilityPct: number;
-  picksPerMatch: 2 | 3;
+  picksPerMatch: 2 | 3 | 4;
 }
 
 interface SerieAMultipleCardProps {
@@ -233,7 +232,9 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   );
 
   const [tipMode, setTipMode] = useState<'multiple' | 'multiple_combined'>('multiple');
-  const [picksPerMatch, setPicksPerMatch] = useState<2 | 3>(2);
+  const [picksPerMatch, setPicksPerMatch] = useState<2 | 3 | 4>(2);
+  const [includeCards, setIncludeCards] = useState(true);
+  const [includeCorners, setIncludeCorners] = useState(true);
   const [legOddInputs, setLegOddInputs] = useState<string[]>([]);
   const [customTotalOddInput, setCustomTotalOddInput] = useState<string | null>(null);
   const [comboOddInputs, setComboOddInputs] = useState<string[]>([]);
@@ -267,12 +268,16 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
     competitionFeedback.weights,
   ]);
 
-  const effectivePicksPerMatch: 2 | 3 = selectedCount === 10 ? 2 : picksPerMatch;
+  const effectivePicksPerMatch: 2 | 3 | 4 = selectedCount === 10 ? 2 : picksPerMatch;
 
   const sameGameCombos = useMemo(() => {
     if (!tip || tip.legs.length === 0) return [];
-    return buildSameGameCombosFromLegs(tip.legs, effectivePicksPerMatch);
-  }, [tip, effectivePicksPerMatch]);
+    return buildSameGameCombosFromLegs(tip.legs, {
+      picksPerMatch: effectivePicksPerMatch,
+      includeCards,
+      includeCorners,
+    });
+  }, [tip, effectivePicksPerMatch, includeCards, includeCorners]);
 
   const combinedMultiMetrics = useMemo(() => {
     if (sameGameCombos.length === 0) {
@@ -434,13 +439,13 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
 
   const combinedSignature = useMemo(() => {
     if (!tip || sameGameCombos.length === 0) return '';
-    return `multi-sg-combo::${tip.leagueSlug || selectedLeague}::${effectivePicksPerMatch}::${sameGameCombos
+    return `multi-sg-combo::${tip.leagueSlug || selectedLeague}::${effectivePicksPerMatch}::c${includeCards ? 1 : 0}e${includeCorners ? 1 : 0}::${sameGameCombos
       .map(
         (c) =>
           `${c.homeTeam}|${c.awayTeam}|${c.picks.map((p) => p.marketLabel).join('+')}`
       )
       .join('||')}`;
-  }, [tip, selectedLeague, effectivePicksPerMatch, sameGameCombos]);
+  }, [tip, selectedLeague, effectivePicksPerMatch, includeCards, includeCorners, sameGameCombos]);
 
   const isCombinedSavedInHistory = useMemo(
     () => Boolean(combinedSignature && savedSignatures?.has(combinedSignature)),
@@ -924,36 +929,69 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Mesmos times · {selectedCount === 10 ? '2 mercados/jogo (limite 20)' : 'mercados por jogo'}:
             </span>
-            <div
-              role="group"
-              aria-label="Mercados combinados por jogo"
-              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5 min-h-[36px]"
-            >
-              {([2, 3] as const).map((cnt) => {
-                const isDisabled = cnt === 3 && selectedCount === 10;
-                const active = effectivePicksPerMatch === cnt;
-                return (
-                  <button
-                    key={cnt}
-                    type="button"
-                    aria-pressed={active}
-                    disabled={isDisabled}
-                    title={
-                      isDisabled
-                        ? 'Com 10 jogos o máximo é 2 mercados/jogo (20 seleções por bilhete)'
-                        : undefined
-                    }
-                    onClick={() => setPicksPerMatch(cnt)}
-                    className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold tabular-nums transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
-                      active
-                        ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {cnt}/jogo
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div
+                role="group"
+                aria-label="Mercados combinados por jogo"
+                className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5 min-h-[36px]"
+              >
+                {([2, 3, 4] as const).map((cnt) => {
+                  const isDisabled = cnt > 2 && selectedCount === 10;
+                  const active = effectivePicksPerMatch === cnt;
+                  return (
+                    <button
+                      key={cnt}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={isDisabled}
+                      title={
+                        isDisabled
+                          ? 'Com 10 jogos o máximo é 2 mercados/jogo (20 seleções por bilhete)'
+                          : undefined
+                      }
+                      onClick={() => setPicksPerMatch(cnt)}
+                      className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold tabular-nums transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                        active
+                          ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {cnt}/jogo
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                role="group"
+                aria-label="Incluir mercados de cartões e escanteios"
+                className="inline-flex items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={includeCards}
+                  onClick={() => setIncludeCards((prev) => !prev)}
+                  className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    includeCards
+                      ? 'border-amber-400/90 dark:border-amber-600/80 bg-amber-100/90 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Cartões
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={includeCorners}
+                  onClick={() => setIncludeCorners((prev) => !prev)}
+                  className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    includeCorners
+                      ? 'border-cyan-400/90 dark:border-cyan-600/80 bg-cyan-100/90 dark:bg-cyan-950/70 text-cyan-900 dark:text-cyan-200'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Escanteios
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1444,23 +1482,19 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                         </span>
                       </div>
 
-                      <MiniPitch
-                        variant="compact"
-                        homeTeam={{
-                          name: combo.homeTeam,
-                          shortCode: combo.homeShortCode,
-                          primaryColor: combo.homeColor,
-                          logoUrl: combo.homeLogoUrl,
-                        }}
-                        awayTeam={{
-                          name: combo.awayTeam,
-                          shortCode: combo.awayShortCode,
-                          primaryColor: combo.awayColor,
-                          logoUrl: combo.awayLogoUrl,
-                        }}
-                        expectedGoalsHome={combo.expectedGoalsHome}
-                        expectedGoalsAway={combo.expectedGoalsAway}
-                      />
+                      {(combo.expectedCardsTotal != null || combo.expectedCornersTotal != null) && (
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {combo.expectedCardsTotal != null && (
+                            <span>{combo.expectedCardsTotal.toFixed(1).replace('.', ',')} cart.</span>
+                          )}
+                          {combo.expectedCardsTotal != null && combo.expectedCornersTotal != null && (
+                            <span aria-hidden="true">·</span>
+                          )}
+                          {combo.expectedCornersTotal != null && (
+                            <span>{combo.expectedCornersTotal.toFixed(1).replace('.', ',')} esc.</span>
+                          )}
+                        </div>
+                      )}
 
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-2 min-w-0">
@@ -1513,6 +1547,12 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                             <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 leading-snug">
                               {pick.marketLabel}
                             </p>
+                            {(pick.category === 'cards' || pick.category === 'corners') &&
+                              pick.statHighlight && (
+                                <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {pick.statHighlight}
+                                </p>
+                              )}
                           </div>
                         ))}
                       </div>
@@ -1589,24 +1629,6 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                         {leg.dateLabel || 'A definir'}
                       </span>
                     </div>
-
-                    <MiniPitch
-                      variant="compact"
-                      homeTeam={{
-                        name: leg.homeTeam,
-                        shortCode: leg.homeShortCode,
-                        primaryColor: leg.homeColor,
-                        logoUrl: leg.homeLogoUrl,
-                      }}
-                      awayTeam={{
-                        name: leg.awayTeam,
-                        shortCode: leg.awayShortCode,
-                        primaryColor: leg.awayColor,
-                        logoUrl: leg.awayLogoUrl,
-                      }}
-                      expectedGoalsHome={leg.expectedGoalsHome}
-                      expectedGoalsAway={leg.expectedGoalsAway}
-                    />
 
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-2 min-w-0">

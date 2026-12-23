@@ -60,7 +60,6 @@ import {
 import { dispatchAppNotification } from './lib/notifications.ts';
 import { calculatePoissonModel } from './lib/poisson.ts';
 import { CompetitionFlag } from './components/CompetitionFlag.tsx';
-import { MiniPitch } from './components/MiniPitch.tsx';
 import { TeamCrest } from './components/TeamCrest.tsx';
 import { ProbabilityHero } from './components/ProbabilityHero.tsx';
 import { QuickMarketTips } from './components/QuickMarketTips.tsx';
@@ -1626,13 +1625,20 @@ export default function App() {
         payload.tip.dayFilter ??
         (payload.tip.onlyToday ? 'today' : multipleDayFilter),
       legs: payload.combos
-        .flatMap((combo) => combo.picks)
-        .slice(0, 20)
-        .map((leg) => ({
-          ...leg,
-          odd: leg.fairOdd,
-          status: 'pending',
-        })),
+        .flatMap((combo, comboIdx) =>
+          combo.picks.map((leg) => ({
+            ...leg,
+            odd: leg.fairOdd,
+            comboCombinedProbabilityPct: combo.combinedProbabilityPct,
+            comboFairOdd: payload.comboOdds[comboIdx] ?? combo.fairOddEstimate,
+            expectedCardsTotal:
+              combo.expectedCardsTotal ?? leg.expectedCardsTotal ?? null,
+            expectedCornersTotal:
+              combo.expectedCornersTotal ?? leg.expectedCornersTotal ?? null,
+            status: 'pending' as const,
+          }))
+        )
+        .slice(0, 20),
       combinedProbabilityPct: payload.combinedProbabilityPct,
       totalOdd: payload.totalOdd,
       stake: payload.stake,
@@ -2878,7 +2884,19 @@ export default function App() {
                               competition={fx.competition}
                               size="sm"
                             />
-                            <span className="truncate">
+                            {isFixtureLive && (
+                              <span
+                                className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span
+                              className={`truncate ${
+                                isFixtureLive
+                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                  : ''
+                              }`}
+                            >
                               {fx.competition} · {fx.dateLabel}
                             </span>
                           </span>
@@ -2887,28 +2905,30 @@ export default function App() {
                           </span>
                         </div>
 
-                        <MiniPitch
-                          variant="compact"
-                          homeTeam={{
-                            name: fx.homeTeam,
-                            shortCode: fx.homeShortCode || fx.homeTeam,
-                            primaryColor: fx.homeColor,
-                            logoUrl: fx.homeLogoUrl,
-                          }}
-                          awayTeam={{
-                            name: fx.awayTeam,
-                            shortCode: fx.awayShortCode || fx.awayTeam,
-                            primaryColor: fx.awayColor,
-                            logoUrl: fx.awayLogoUrl,
-                          }}
-                          isLive={isFixtureLive}
-                          centerLabel={isFixtureLive ? 'AO VIVO' : 'VS'}
-                        />
-
                         <div className="flex items-center justify-between gap-2 min-w-0 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          <span className="truncate">{fx.homeTeam}</span>
+                          <span className="inline-flex items-center gap-2 min-w-0 flex-1">
+                            <TeamCrest
+                              name={fx.homeTeam}
+                              shortCode={fx.homeShortCode || fx.homeTeam.slice(0, 3).toUpperCase()}
+                              primaryColor={fx.homeColor || '#0F766E'}
+                              secondaryColor="#FFFFFF"
+                              logoUrl={fx.homeLogoUrl}
+                              size="xs"
+                            />
+                            <span className="truncate">{fx.homeTeam}</span>
+                          </span>
                           <span className="text-xs text-slate-400 shrink-0">×</span>
-                          <span className="truncate text-right">{fx.awayTeam}</span>
+                          <span className="inline-flex items-center justify-end gap-2 min-w-0 flex-1">
+                            <span className="truncate text-right">{fx.awayTeam}</span>
+                            <TeamCrest
+                              name={fx.awayTeam}
+                              shortCode={fx.awayShortCode || fx.awayTeam.slice(0, 3).toUpperCase()}
+                              primaryColor={fx.awayColor || '#1D4ED8'}
+                              secondaryColor="#FFFFFF"
+                              logoUrl={fx.awayLogoUrl}
+                              size="xs"
+                            />
+                          </span>
                         </div>
                       </button>
                     );

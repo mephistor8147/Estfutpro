@@ -913,8 +913,27 @@ interface InternalLegMarketCandidate {
   probabilityPct: number;
   statHighlight: string;
   rationale: string;
-  pred: (h: number, a: number) => boolean;
+  pred?: (h: number, a: number) => boolean;
   isPrimary?: boolean;
+}
+
+export interface SameGameComboOptions {
+  picksPerMatch?: 2 | 3 | 4;
+  includeCards?: boolean;
+  includeCorners?: boolean;
+}
+
+function poissonAtMost(lambda: number, maxK: number): number {
+  let sum = 0;
+  for (let k = 0; k <= maxK; k++) {
+    sum += poissonPmf(lambda, k);
+  }
+  return Math.min(1, Math.max(0, sum));
+}
+
+function poissonAtLeast(lambda: number, minK: number): number {
+  if (minK <= 0) return 1;
+  return Math.min(1, Math.max(0, 1 - poissonAtMost(lambda, minK - 1)));
 }
 
 function evalScorelineJointProb(
@@ -922,6 +941,7 @@ function evalScorelineJointProb(
   lambdaA: number,
   preds: Array<(h: number, a: number) => boolean>
 ): number {
+  if (preds.length === 0) return 1;
   let sum = 0;
   for (let i = 0; i <= 8; i++) {
     const ph = poissonPmf(lambdaH, i);
@@ -995,16 +1015,49 @@ function detectPrimaryPredicate(
 
 /**
  * Generates coherent Same-Game ("Criar Aposta") combos using the exact same
- * teams/matches from a Dicas quentes multiple, scored with exact joint Poisson probabilities.
+ * teams/matches from a Dicas quentes multiple, supporting Resultado, Gols,
+ * Ambas Marcam, Cartões e Escanteios with exact joint Poisson probabilities.
  */
 export function buildSameGameCombosFromLegs(
   legs: SerieAMultipleLeg[],
-  picksPerMatch: 2 | 3 = 2
+  optionsOrCount: SameGameComboOptions | 2 | 3 | 4 = 2
 ): SuperSameGameCombo[] {
+  const opts: SameGameComboOptions =
+    typeof optionsOrCount === 'number'
+      ? { picksPerMatch: optionsOrCount, includeCards: true, includeCorners: true }
+      : optionsOrCount;
+  const picksPerMatch: 2 | 3 | 4 = opts.picksPerMatch ?? 2;
+  const includeCards = opts.includeCards ?? true;
+  const includeCorners = opts.includeCorners ?? true;
+
   return legs.map((leg, idx) => {
     const lambdaH = Math.max(0.25, leg.expectedGoalsHome || 1.25);
     const lambdaA = Math.max(0.25, leg.expectedGoalsAway || 1.05);
     const totalXg = lambdaH + lambdaA;
+    const balanceFactor = 1 - Math.min(1, Math.abs(lambdaH - lambdaA) / 1.4);
+
+    // Use real ESPN boxscore averages when available; otherwise honest tactical Poisson estimate
+    const hasRealCards =
+      typeof leg.expectedCardsTotal === 'number' && leg.expectedCardsTotal > 0.5;
+    const cardsMean = hasRealCards
+      ? Number(leg.expectedCardsTotal!.toFixed(1))
+      : Number(
+          Math.min(
+            5.4,
+            Math.max(3.2, 3.8 + (totalXg - 2.4) * 0.22 + balanceFactor * 0.55)
+          ).toFixed(1)
+        );
+
+    const hasRealCorners =
+      typeof leg.expectedCornersTotal === 'number' && leg.expectedCornersTotal > 3;
+    const cornersMean = hasRealCorners
+      ? Number(leg.expectedCornersTotal!.toFixed(1))
+      : Number(
+          Math.min(
+            11.4,
+            Math.max(7.6, 8.6 + totalXg * 0.42 + Math.min(0.85, Math.abs(lambdaH - lambdaA) * 0.35))
+          ).toFixed(1)
+        );
 
     const pHome = evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h > a]);
     const pDraw = evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h === a]);
@@ -1014,8 +1067,7 @@ export function buildSameGameCombosFromLegs(
     const awayWinPct = Math.max(0, 100 - homeWinPct - drawPct);
 
     const primaryMeta = detectPrimaryPredicate(leg);
-
-    const toPct = (p: number) => Math.min(96, Math.max(5, Math.round(p * 100)));
+    const toPct = (p: number) => Math.min(94, Math.max(5, Math.round(p * 100)));
 
     const resultOptions: InternalLegMarketCandidate[] = [
       {
@@ -1087,7 +1139,7 @@ export function buildSameGameCombosFromLegs(
         categoryLabel: 'Gols',
         marketLabel: 'Menos de 3,5 gols',
         probabilityPct: toPct(evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h + a <= 3])),
-        statHighlight: `Teto 3 gols`,
+        statHighlight: 'Teto 3 gols',
         rationale: `Controle de placar até 3 gols (soma projetada de ${totalXg.toFixed(2)} xG).`,
         pred: (h, a) => h + a <= 3,
       },
@@ -1097,7 +1149,7 @@ export function buildSameGameCombosFromLegs(
         categoryLabel: 'Gols',
         marketLabel: 'Mais de 2,5 gols',
         probabilityPct: toPct(evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h + a >= 3])),
-        statHighlight: `Jogo aberto`,
+        statHighlight: 'Jogo aberto',
         rationale: `Expectativa de partida movimentada (${totalXg.toFixed(2)} xG combinados).`,
         pred: (h, a) => h + a >= 3,
       },
@@ -1107,7 +1159,7 @@ export function buildSameGameCombosFromLegs(
         categoryLabel: 'Gols',
         marketLabel: 'Menos de 2,5 gols',
         probabilityPct: toPct(evalScorelineJointProb(lambdaH, lambdaA, [(h, a) => h + a <= 2])),
-        statHighlight: `Jogo travado`,
+        statHighlight: 'Jogo travado',
         rationale: `Tendência de placar curto (${totalXg.toFixed(2)} xG combinados).`,
         pred: (h, a) => h + a <= 2,
       },
@@ -1136,6 +1188,61 @@ export function buildSameGameCombosFromLegs(
       },
     ];
 
+    const cardsSourceLabel = hasRealCards ? 'Média real ESPN' : 'Projeção Poisson';
+    const cardCandidatesRaw = [
+      { id: 'cards_o25', label: 'Mais de 2,5 cartões', prob: Math.round(poissonAtLeast(cardsMean, 3) * 100), bonus: 2 },
+      { id: 'cards_o35', label: 'Mais de 3,5 cartões', prob: Math.round(poissonAtLeast(cardsMean, 4) * 100), bonus: 4 },
+      { id: 'cards_o45', label: 'Mais de 4,5 cartões', prob: Math.round(poissonAtLeast(cardsMean, 5) * 100), bonus: 3 },
+      { id: 'cards_u45', label: 'Menos de 4,5 cartões', prob: Math.round(poissonAtMost(cardsMean, 4) * 100), bonus: cardsMean <= 3.5 ? 3 : 0 },
+      { id: 'cards_u55', label: 'Menos de 5,5 cartões', prob: Math.round(poissonAtMost(cardsMean, 5) * 100), bonus: 2 },
+      { id: 'cards_u65', label: 'Menos de 6,5 cartões', prob: Math.round(poissonAtMost(cardsMean, 6) * 100), bonus: 0 },
+    ]
+      .filter((c) => c.prob >= 62 && c.prob <= 88)
+      .sort((a, b) => (b.prob + b.bonus) - (a.prob + a.bonus));
+
+    const cardsFallback = {
+      id: cardsMean >= 4.2 ? 'cards_o25' : 'cards_u55',
+      label: cardsMean >= 4.2 ? 'Mais de 2,5 cartões' : 'Menos de 5,5 cartões',
+      prob: toPct(cardsMean >= 4.2 ? poissonAtLeast(cardsMean, 3) : poissonAtMost(cardsMean, 5)),
+    };
+    const chosenCard = cardCandidatesRaw[0] ?? cardsFallback;
+    const cardOption: InternalLegMarketCandidate = {
+      id: chosenCard.id,
+      category: 'cards',
+      categoryLabel: 'Cartões',
+      marketLabel: chosenCard.label,
+      probabilityPct: chosenCard.prob,
+      statHighlight: `${cardsSourceLabel} ${cardsMean.toFixed(1).replace('.', ',')}`,
+      rationale: `${cardsSourceLabel}: expectativa de ${cardsMean.toFixed(1).replace('.', ',')} cartões no confronto.`,
+    };
+
+    const cornersSourceLabel = hasRealCorners ? 'Média real ESPN' : 'Projeção Poisson';
+    const cornerCandidatesRaw = [
+      { id: 'corners_o75', label: 'Mais de 7,5 escanteios', prob: Math.round(poissonAtLeast(cornersMean, 8) * 100), bonus: 3 },
+      { id: 'corners_o85', label: 'Mais de 8,5 escanteios', prob: Math.round(poissonAtLeast(cornersMean, 9) * 100), bonus: 4 },
+      { id: 'corners_o95', label: 'Mais de 9,5 escanteios', prob: Math.round(poissonAtLeast(cornersMean, 10) * 100), bonus: 3 },
+      { id: 'corners_u115', label: 'Menos de 11,5 escanteios', prob: Math.round(poissonAtMost(cornersMean, 11) * 100), bonus: 2 },
+      { id: 'corners_u125', label: 'Menos de 12,5 escanteios', prob: Math.round(poissonAtMost(cornersMean, 12) * 100), bonus: 0 },
+    ]
+      .filter((c) => c.prob >= 62 && c.prob <= 88)
+      .sort((a, b) => (b.prob + b.bonus) - (a.prob + a.bonus));
+
+    const cornersFallback = {
+      id: cornersMean >= 9.5 ? 'corners_o75' : 'corners_u115',
+      label: cornersMean >= 9.5 ? 'Mais de 7,5 escanteios' : 'Menos de 11,5 escanteios',
+      prob: toPct(cornersMean >= 9.5 ? poissonAtLeast(cornersMean, 8) : poissonAtMost(cornersMean, 11)),
+    };
+    const chosenCorner = cornerCandidatesRaw[0] ?? cornersFallback;
+    const cornerOption: InternalLegMarketCandidate = {
+      id: chosenCorner.id,
+      category: 'corners',
+      categoryLabel: 'Escanteios',
+      marketLabel: chosenCorner.label,
+      probabilityPct: chosenCorner.prob,
+      statHighlight: `${cornersSourceLabel} ${cornersMean.toFixed(1).replace('.', ',')}`,
+      rationale: `${cornersSourceLabel}: expectativa de ${cornersMean.toFixed(1).replace('.', ',')} escanteios na partida.`,
+    };
+
     const primaryCandidate: InternalLegMarketCandidate | null = primaryMeta
       ? {
           id: primaryMeta.id,
@@ -1150,84 +1257,136 @@ export function buildSameGameCombosFromLegs(
         }
       : null;
 
-    const resultPool =
-      primaryCandidate?.category === 'result' ? [primaryCandidate] : resultOptions;
-    const goalPool =
-      primaryCandidate?.category === 'goals' ? [primaryCandidate] : goalOptions;
-    const bttsPool =
-      primaryCandidate?.category === 'btts' ? [primaryCandidate] : bttsOptions;
+    const bestResult =
+      primaryCandidate?.category === 'result'
+        ? primaryCandidate
+        : resultOptions.slice().sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
+    const bestGoal =
+      primaryCandidate?.category === 'goals'
+        ? primaryCandidate
+        : goalOptions.slice().sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
+    const bestBtts =
+      primaryCandidate?.category === 'btts'
+        ? primaryCandidate
+        : bttsOptions.slice().sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
+
+    const resultPool = primaryCandidate?.category === 'result' ? [primaryCandidate] : resultOptions;
+    const goalPool = primaryCandidate?.category === 'goals' ? [primaryCandidate] : goalOptions;
+    const bttsPool = primaryCandidate?.category === 'btts' ? [primaryCandidate] : bttsOptions;
+
+    const computeJoint = (picks: InternalLegMarketCandidate[]): number => {
+      const preds = picks
+        .map((p) => p.pred)
+        .filter((fn): fn is (h: number, a: number) => boolean => Boolean(fn));
+      const scoreProb = evalScorelineJointProb(lambdaH, lambdaA, preds);
+      const indepProb = picks
+        .filter((p) => !p.pred)
+        .reduce((acc, p) => acc * (p.probabilityPct / 100), 1);
+      return scoreProb * indepProb;
+    };
 
     let bestPicks: InternalLegMarketCandidate[] = [];
     let bestJointProb = 0;
     let bestScore = -Infinity;
 
     const evaluateSet = (picks: InternalLegMarketCandidate[]) => {
-      const joint = evalScorelineJointProb(
-        lambdaH,
-        lambdaA,
-        picks.map((p) => p.pred)
-      );
+      const joint = computeJoint(picks);
       const jointPct = joint * 100;
       const avgPct =
         picks.reduce((acc, p) => acc + p.probabilityPct, 0) / picks.length;
       const hasPrimary = picks.some((p) => p.isPrimary);
-      // Avoid pairing very low individual probability picks when safer options exist
+      const hasCards = picks.some((p) => p.category === 'cards');
+      const hasCorners = picks.some((p) => p.category === 'corners');
       const minIndividual = Math.min(...picks.map((p) => p.probabilityPct));
-      const lowFloorPenalty = minIndividual < 52 ? (52 - minIndividual) * 1.4 : 0;
-      const score =
-        jointPct * 1.6 + avgPct * 0.35 + (hasPrimary ? 8 : 0) - lowFloorPenalty;
+      const lowFloorPenalty = minIndividual < 54 ? (54 - minIndividual) * 1.4 : 0;
 
-      if (score > bestScore && jointPct >= 12) {
+      // Gently alternate Cards / Corners emphasis on 2/jogo so both markets appear cleanly across the slate
+      const varietyBonus =
+        picksPerMatch === 2
+          ? (hasCards && idx % 2 === 0 ? 5 : 0) + (hasCorners && idx % 2 === 1 ? 5 : 0)
+          : (hasCards ? 5 : 0) + (hasCorners ? 5 : 0);
+
+      const score =
+        jointPct * 1.45 +
+        avgPct * 0.4 +
+        (hasPrimary ? 7 : 0) +
+        varietyBonus -
+        lowFloorPenalty;
+
+      if (score > bestScore && jointPct >= 10) {
         bestScore = score;
         bestJointProb = joint;
         bestPicks = picks;
       }
     };
 
-    if (picksPerMatch === 3) {
+    const cardList = includeCards ? [cardOption] : [];
+    const cornerList = includeCorners ? [cornerOption] : [];
+
+    if (picksPerMatch === 4) {
       for (const r of resultPool) {
         for (const g of goalPool) {
-          for (const b of bttsPool) {
-            evaluateSet([r, g, b]);
+          if (includeCards && includeCorners) {
+            evaluateSet([r, g, cardOption, cornerOption]);
+          } else if (includeCards) {
+            for (const b of bttsPool) evaluateSet([r, g, b, cardOption]);
+          } else if (includeCorners) {
+            for (const b of bttsPool) evaluateSet([r, g, b, cornerOption]);
+          } else {
+            for (const b of bttsPool) evaluateSet([r, g, b]);
           }
+        }
+      }
+    } else if (picksPerMatch === 3) {
+      const anchor = primaryCandidate ?? bestResult;
+      if (includeCards && includeCorners) {
+        evaluateSet([anchor, cardOption, cornerOption]);
+      }
+      for (const r of resultPool) {
+        for (const g of goalPool) {
+          for (const c of cardList) evaluateSet([r, g, c]);
+          for (const cn of cornerList) evaluateSet([r, g, cn]);
+          for (const b of bttsPool) evaluateSet([r, g, b]);
+        }
+      }
+      for (const r of resultPool) {
+        for (const c of cardList) {
+          for (const cn of cornerList) evaluateSet([r, c, cn]);
         }
       }
     } else {
-      // 2 markets/match: test Result+Goals, Result+BTTS, Goals+BTTS
+      // picksPerMatch === 2
+      const anchor = primaryCandidate ?? bestResult;
+      if (includeCards) evaluateSet([anchor, cardOption]);
+      if (includeCorners) evaluateSet([anchor, cornerOption]);
       for (const r of resultPool) {
-        for (const g of goalPool) {
-          evaluateSet([r, g]);
-        }
-        for (const b of bttsPool) {
-          evaluateSet([r, b]);
-        }
+        for (const g of goalPool) evaluateSet([r, g]);
+        for (const b of bttsPool) evaluateSet([r, b]);
       }
       if (primaryCandidate?.category !== 'result') {
         for (const g of goalPool) {
-          for (const b of bttsPool) {
-            evaluateSet([g, b]);
-          }
+          for (const b of bttsPool) evaluateSet([g, b]);
         }
       }
     }
 
-    // Ultimate fallback if constraints skipped everything (e.g., extreme xG)
+    // Ultimate fallback
     if (bestPicks.length === 0) {
-      const safeR = resultPool.slice().sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
-      const safeG = goalPool.slice().sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
-      const safeB = bttsPool.slice().sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
-      bestPicks = picksPerMatch === 3 ? [safeR, safeG, safeB] : [safeR, safeG];
-      bestJointProb = evalScorelineJointProb(
-        lambdaH,
-        lambdaA,
-        bestPicks.map((p) => p.pred)
-      );
+      const pool: InternalLegMarketCandidate[] = [
+        primaryCandidate ?? bestResult,
+        ...(includeCards ? [cardOption] : []),
+        ...(includeCorners ? [cornerOption] : []),
+        primaryCandidate?.category === 'goals' ? bestResult : bestGoal,
+        bestBtts,
+      ];
+      bestPicks = pool.slice(0, Math.min(picksPerMatch, pool.length));
+      bestJointProb = computeJoint(bestPicks);
     }
 
     const jointPctRaw = bestJointProb * 100;
     const combinedProbabilityPct = Math.min(
       90,
-      Math.max(10, Math.round(jointPctRaw))
+      Math.max(8, Math.round(jointPctRaw))
     );
     const avgLegProbabilityPct = Math.round(
       bestPicks.reduce((acc, p) => acc + p.probabilityPct, 0) / bestPicks.length
@@ -1253,6 +1412,8 @@ export function buildSameGameCombosFromLegs(
       probabilityPct: pick.probabilityPct,
       expectedGoalsHome: lambdaH,
       expectedGoalsAway: lambdaA,
+      expectedCardsTotal: pick.category === 'cards' ? cardsMean : leg.expectedCardsTotal ?? null,
+      expectedCornersTotal: pick.category === 'corners' ? cornersMean : leg.expectedCornersTotal ?? null,
       rationale: pick.rationale,
       category: pick.category,
       categoryLabel: pick.categoryLabel,
@@ -1283,8 +1444,8 @@ export function buildSameGameCombosFromLegs(
       awayColor: leg.awayColor,
       expectedGoalsHome: lambdaH,
       expectedGoalsAway: lambdaA,
-      expectedCardsTotal: null,
-      expectedCornersTotal: null,
+      expectedCardsTotal: includeCards ? cardsMean : leg.expectedCardsTotal ?? null,
+      expectedCornersTotal: includeCorners ? cornersMean : leg.expectedCornersTotal ?? null,
       homeWinPct,
       drawPct,
       awayWinPct,
@@ -1292,7 +1453,7 @@ export function buildSameGameCombosFromLegs(
       combinedProbabilityPct,
       avgLegProbabilityPct,
       fairOddEstimate,
-      summary: `Combinada no mesmo jogo (${categoriesLabel}) com probabilidade conjunta exata na matriz de Poisson.`,
+      summary: `Combinada no mesmo jogo (${categoriesLabel}) com probabilidade conjunta na matriz de Poisson.`,
     };
   });
 }

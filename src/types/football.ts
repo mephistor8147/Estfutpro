@@ -587,6 +587,8 @@ export interface SerieAMultipleLeg {
   probabilityPct: number;
   expectedGoalsHome: number;
   expectedGoalsAway: number;
+  expectedCardsTotal?: number | null;
+  expectedCornersTotal?: number | null;
   rationale: string;
   aiCalibrated?: boolean;
   championshipContext?: string;
@@ -677,6 +679,12 @@ export interface SuperCombinedTip {
 export interface MultipleHistoryLeg extends SerieAMultipleLeg {
   odd: number;
   status: MultipleLegStatus;
+  category?: SuperTipMarketCategory;
+  categoryLabel?: string;
+  statHighlight?: string;
+  fairOdd?: number;
+  comboCombinedProbabilityPct?: number;
+  comboFairOdd?: number;
   liveScore?: LiveMatchScore;
   actualScore?: {
     homeGoals: number;

@@ -2455,6 +2455,10 @@ export async function buildMultipleTipViaEspn(
     score: number;
     leagueSlug: string;
     marketType: '1X2' | 'DC' | 'O15' | 'O25' | 'U35' | 'U25' | 'BTTS';
+    homeId: string;
+    awayId: string;
+    homeEvents: ParsedScheduleEvent[];
+    awayEvents: ParsedScheduleEvent[];
     leg: SerieAMultipleLeg;
   }
 
@@ -2781,6 +2785,10 @@ export async function buildMultipleTipViaEspn(
       score: candidateRankScore,
       leagueSlug: match.leagueSlug,
       marketType: bestOpt.marketType,
+      homeId: match.homeId,
+      awayId: match.awayId,
+      homeEvents,
+      awayEvents,
       leg: {
         eventId: match.eventId,
         leagueSlug: match.leagueSlug,
@@ -2838,9 +2846,46 @@ export async function buildMultipleTipViaEspn(
     chosenCandidates = scoredCandidates.slice(0, targetCount);
   }
 
-  const selected = chosenCandidates
-    .sort((a, b) => a.timestamp - b.timestamp)
-    .map((item) => item.leg);
+  const sortedChosen = [...chosenCandidates].sort(
+    (a, b) => a.timestamp - b.timestamp
+  );
+
+  // Enrich only the selected slate legs with real ESPN boxscore cards & corners averages
+  const summaryCache = new Map<string, Promise<any>>();
+  await Promise.all(
+    sortedChosen.map(async (item) => {
+      try {
+        const [hBox, aBox] = await Promise.all([
+          fetchQuickCardsAndCorners(
+            item.leagueSlug,
+            item.homeId,
+            item.homeEvents,
+            summaryCache
+          ),
+          fetchQuickCardsAndCorners(
+            item.leagueSlug,
+            item.awayId,
+            item.awayEvents,
+            summaryCache
+          ),
+        ]);
+        if (hBox.avgCards !== null && aBox.avgCards !== null) {
+          item.leg.expectedCardsTotal = Number(
+            (hBox.avgCards + aBox.avgCards).toFixed(1)
+          );
+        }
+        if (hBox.avgCorners !== null && aBox.avgCorners !== null) {
+          item.leg.expectedCornersTotal = Number(
+            (hBox.avgCorners + aBox.avgCorners).toFixed(1)
+          );
+        }
+      } catch {
+        // Leave cards/corners null if ESPN summary is unavailable
+      }
+    })
+  );
+
+  const selected = sortedChosen.map((item) => item.leg);
 
   const combinedProduct = selected.reduce(
     (acc, leg) => acc * (leg.probabilityPct / 100),
