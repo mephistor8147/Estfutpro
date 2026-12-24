@@ -2874,7 +2874,7 @@ export default function App() {
                     Confrontos sugeridos
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Marque jogos para montar dicas (Simples, Múltipla ou Múltipla + Comb.) ou toque em Analisar para abrir em Modelos.
+                    ESPN + Flashscore · Marque jogos para montar dicas (Simples, Múltipla ou Múltipla + Comb.) ou toque em Analisar.
                   </p>
                 </div>
                 <button
@@ -2950,7 +2950,7 @@ export default function App() {
               {isLoadingFixtures && fixtures.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 flex items-center justify-center gap-2">
                   <Loader2 className="w-4 h-4 animate-spin text-emerald-700 dark:text-emerald-400" />
-                  <span>Buscando jogos ao vivo e próximos confrontos...</span>
+                  <span>Buscando jogos ao vivo e próximos confrontos (ESPN + Flashscore)...</span>
                 </div>
               ) : fixtures.length === 0 ? (
                 <div className="py-8 text-center space-y-3">
@@ -2966,7 +2966,7 @@ export default function App() {
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                   {fixtures.map((fx, idx) => {
                     const isFixtureLive = fx.dateLabel
                       .toLowerCase()
@@ -2975,6 +2975,8 @@ export default function App() {
                     const isSelected = selectedFixtureKeys.includes(fxKey);
                     const selectionLimitReached =
                       !isSelected && selectedFixtureKeys.length >= 10;
+                    const formattedCompetition = fx.competition.replace(/\s*·\s*/g, ' - ');
+                    const formattedDateLabel = fx.dateLabel.replace(/\s*·\s*/g, ', ');
 
                     return (
                       <div
@@ -2995,83 +2997,117 @@ export default function App() {
                             }
                           }
                         }}
-                        className={`w-full p-3.5 rounded-xl border flex flex-col gap-2.5 text-left transition-colors cursor-pointer select-none ${
+                        className={`w-full rounded-[20px] border overflow-hidden flex flex-col justify-between text-left transition-all cursor-pointer select-none ${
                           isSelected
-                            ? 'border-emerald-500 dark:border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/35 ring-1 ring-emerald-500/30'
+                            ? 'border-emerald-500 dark:border-emerald-500 bg-white dark:bg-slate-900 ring-2 ring-emerald-500/20 shadow-[0_4px_14px_rgba(16,185,129,0.12)]'
                             : selectionLimitReached
-                              ? 'border-slate-200/70 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 opacity-60 cursor-not-allowed'
-                              : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/70'
+                              ? 'border-slate-200/70 dark:border-slate-800 bg-white/70 dark:bg-slate-900/60 opacity-60 cursor-not-allowed'
+                              : 'border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_2px_10px_rgba(15,23,42,0.05)] dark:shadow-none hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-[0_4px_14px_rgba(15,23,42,0.08)]'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
-                          <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                        <div className="px-4 pt-3.5 pb-3.5 space-y-3">
+                          <div className="flex items-center justify-between gap-2.5 min-w-0">
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <CompetitionFlag
+                                leagueSlug={fx.leagueSlug}
+                                competition={fx.competition}
+                                size="sm"
+                              />
+                              <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400 truncate">
+                                {formattedCompetition}
+                              </span>
+                            </span>
                             <span
-                              className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                              className={`inline-flex items-center gap-1.5 text-[11px] font-medium tabular-nums shrink-0 whitespace-nowrap ${
+                                isFixtureLive
+                                  ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {isFixtureLive && (
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse shrink-0"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>{formattedDateLabel}</span>
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="flex items-center shrink-0">
+                              <div className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shadow-[0_1px_4px_rgba(15,23,42,0.08)] flex items-center justify-center p-1 overflow-hidden">
+                                <TeamCrest
+                                  name={fx.homeTeam}
+                                  shortCode={fx.homeShortCode || fx.homeTeam.slice(0, 3).toUpperCase()}
+                                  primaryColor={fx.homeColor || '#0F766E'}
+                                  secondaryColor="#FFFFFF"
+                                  logoUrl={fx.homeLogoUrl}
+                                  size="sm"
+                                />
+                              </div>
+                              <div className="-ml-3 w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 ring-2 ring-white dark:ring-slate-900 shadow-[0_1px_4px_rgba(15,23,42,0.08)] flex items-center justify-center p-1 overflow-hidden">
+                                <TeamCrest
+                                  name={fx.awayTeam}
+                                  shortCode={fx.awayShortCode || fx.awayTeam.slice(0, 3).toUpperCase()}
+                                  primaryColor={fx.awayColor || '#1D4ED8'}
+                                  secondaryColor="#FFFFFF"
+                                  logoUrl={fx.awayLogoUrl}
+                                  size="sm"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="min-w-0 flex-1 text-[14px] sm:text-[15px] leading-snug font-semibold text-slate-900 dark:text-slate-100">
+                              <span>{fx.homeTeam}</span>
+                              <span className="font-normal text-slate-400 dark:text-slate-500 mx-1.5">
+                                vs
+                              </span>
+                              <span>{fx.awayTeam}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/40 dark:bg-slate-950/25 px-4 py-2.5 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
                                 isSelected
-                                  ? 'bg-emerald-700 border-emerald-700 dark:bg-emerald-500 dark:border-emerald-500 text-white'
+                                  ? 'bg-emerald-600 border-emerald-600 dark:bg-emerald-500 dark:border-emerald-500 text-white'
                                   : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600'
                               }`}
                               aria-hidden="true"
                             >
                               {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
                             </span>
-                            <CompetitionFlag
-                              leagueSlug={fx.leagueSlug}
-                              competition={fx.competition}
-                              size="sm"
-                            />
-                            {isFixtureLive && (
-                              <span
-                                className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse shrink-0"
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span
-                              className={`truncate ${
-                                isFixtureLive
-                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
-                                  : ''
-                              }`}
-                            >
-                              {fx.competition} · {fx.dateLabel}
-                            </span>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleSelectFixture(fx);
-                            }}
-                            className="min-h-[28px] px-2 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/70 shrink-0 whitespace-nowrap transition-colors"
-                          >
-                            Analisar
-                          </button>
-                        </div>
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-slate-400 dark:text-slate-500 leading-tight truncate">
+                                {fx.source === 'flashscore' ? 'Flashscore' : 'ESPN'}
+                              </div>
+                              <div
+                                className={`text-xs font-semibold leading-tight truncate ${
+                                  isSelected
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-slate-900 dark:text-slate-100'
+                                }`}
+                              >
+                                {isSelected ? 'Selecionado' : 'Selecionar jogo'}
+                              </div>
+                            </div>
+                          </div>
 
-                        <div className="flex items-center justify-between gap-2 min-w-0 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          <span className="inline-flex items-center gap-2 min-w-0 flex-1">
-                            <TeamCrest
-                              name={fx.homeTeam}
-                              shortCode={fx.homeShortCode || fx.homeTeam.slice(0, 3).toUpperCase()}
-                              primaryColor={fx.homeColor || '#0F766E'}
-                              secondaryColor="#FFFFFF"
-                              logoUrl={fx.homeLogoUrl}
-                              size="xs"
-                            />
-                            <span className="truncate">{fx.homeTeam}</span>
-                          </span>
-                          <span className="text-xs text-slate-400 shrink-0">×</span>
-                          <span className="inline-flex items-center justify-end gap-2 min-w-0 flex-1">
-                            <span className="truncate text-right">{fx.awayTeam}</span>
-                            <TeamCrest
-                              name={fx.awayTeam}
-                              shortCode={fx.awayShortCode || fx.awayTeam.slice(0, 3).toUpperCase()}
-                              primaryColor={fx.awayColor || '#1D4ED8'}
-                              secondaryColor="#FFFFFF"
-                              logoUrl={fx.awayLogoUrl}
-                              size="xs"
-                            />
-                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSelectFixture(fx);
+                              }}
+                              className="min-h-[30px] px-3.5 py-1 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 text-[11px] font-semibold uppercase tracking-[0.04em] text-slate-600 dark:text-slate-300 transition-colors whitespace-nowrap"
+                            >
+                              Analisar
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );

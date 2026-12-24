@@ -471,7 +471,7 @@ export interface DailyBetOddsMatch {
   liveSettledMarkets?: Partial<Record<BettingMarketKey, 'won' | 'lost' | 'locked'>>;
   cardsLines?: OverUnderLineOdds[];
   cornersLines?: OverUnderLineOdds[];
-  oddsSource: 'espn_model' | 'poisson_calibrated';
+  oddsSource: 'espn_model' | 'poisson_calibrated' | 'flashscore';
   recommendedMarket: string;
   recommendedOdd: number;
   recommendedProbPct: number;
@@ -486,6 +486,7 @@ export interface DailyBetsResponse {
   updatedAt: string;
   oddsMarginPct: number;
   totalMatches: number;
+  sources?: Array<'espn' | 'flashscore'>;
   matches: DailyBetOddsMatch[];
 }
 
@@ -509,6 +510,7 @@ export interface SuggestedFixture {
   leagueSlug?: string;
   competition: string;
   dateLabel: string;
+  source?: 'espn' | 'flashscore' | 'web';
 }
 
 export type MultipleDayFilter = 'all' | 'today' | 'tomorrow';

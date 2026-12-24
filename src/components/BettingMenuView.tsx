@@ -1191,7 +1191,13 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 capitalize">
-              {data?.dateLabel || 'Programação oficial de hoje'} · In-play dinâmico, Criar Aposta (SGP) e Cash-Out (margem {oddsMarginPct}%)
+              {data?.dateLabel || 'Programação oficial de hoje'}
+              {data?.sources?.includes('flashscore')
+                ? data.sources.includes('espn')
+                  ? ' · ESPN + Flashscore'
+                  : ' · Flashscore'
+                : ''}{' '}
+              · In-play dinâmico, Criar Aposta (SGP) e Cash-Out (margem {oddsMarginPct}%)
             </p>
           </div>
 

@@ -366,6 +366,45 @@ function getLiveLegPartialSignal(
   return null;
 }
 
+function LegStatusDot({
+  status,
+  isCancelled,
+}: {
+  status: MultipleLegStatus;
+  isCancelled?: boolean;
+}) {
+  const resolved: MultipleLegStatus = isCancelled ? 'cancelled' : status;
+  const meta =
+    resolved === 'won'
+      ? {
+          color: 'bg-emerald-500 ring-emerald-500/20',
+          label: 'Acerto',
+        }
+      : resolved === 'lost'
+        ? {
+            color: 'bg-rose-500 ring-rose-500/20',
+            label: 'Perda',
+          }
+        : resolved === 'cancelled'
+          ? {
+              color: 'bg-slate-400 dark:bg-slate-500 ring-slate-400/25',
+              label: 'Cancelado',
+            }
+          : {
+              color: 'bg-amber-400 ring-amber-400/25',
+              label: 'Pendente',
+            };
+
+  return (
+    <span
+      role="img"
+      title={meta.label}
+      aria-label={`Status: ${meta.label}`}
+      className={`inline-block w-3 h-3 rounded-full shrink-0 ring-2 ${meta.color}`}
+    />
+  );
+}
+
 export const HistoryView: React.FC<HistoryViewProps> = ({
   history,
   multipleHistory,
@@ -380,7 +419,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onRecordScore,
   onDeleteItem,
   onLoadSnapshot,
-  onUpdateMultipleLegStatus,
+  onUpdateMultipleLegStatus: _onUpdateMultipleLegStatus,
   onResolveMultipleTip,
   onCashOutSlip,
   onDeleteMultipleItem,
@@ -443,10 +482,34 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     multipleResolvedCount > 0
       ? Math.round((multipleWonCount / multipleResolvedCount) * 100)
       : null;
+  const multipleLossRatePct =
+    multipleHitRatePct !== null ? 100 - multipleHitRatePct : null;
 
-  const multipleNetBalance = multipleHistory.reduce((acc, item) => {
-    return acc + computeEffectiveMultipleMetrics(item).netBalance;
-  }, 0);
+  const { multipleNetBalance, multipleTotalWonAmount, multipleTotalLostAmount } =
+    multipleHistory.reduce(
+      (acc, item) => {
+        const eff = computeEffectiveMultipleMetrics(item);
+        acc.multipleNetBalance += eff.netBalance;
+        if (item.status === 'won') {
+          acc.multipleTotalWonAmount += eff.effectivePotentialReturn;
+        } else if (item.status === 'cashed_out') {
+          const out = item.cashedOutAmount ?? 0;
+          if (out >= item.stake) {
+            acc.multipleTotalWonAmount += out;
+          } else {
+            acc.multipleTotalLostAmount += item.stake - out;
+          }
+        } else if (item.status === 'lost') {
+          acc.multipleTotalLostAmount += item.stake;
+        }
+        return acc;
+      },
+      {
+        multipleNetBalance: 0,
+        multipleTotalWonAmount: 0,
+        multipleTotalLostAmount: 0,
+      }
+    );
 
   const filteredMultiples =
     multipleFilter === 'all'
@@ -878,10 +941,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 p-3">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Bilhetes salvos
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Total de apostas
                 </div>
                 <div className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
                   {multipleHistory.length}
@@ -889,7 +952,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               </div>
 
               <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/70 p-3">
-                <div className="text-[11px] text-emerald-900 dark:text-emerald-200">
+                <div className="text-[11px] font-medium text-emerald-900 dark:text-emerald-200">
                   Acertos
                 </div>
                 <div className="font-display text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
@@ -898,7 +961,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               </div>
 
               <div className="rounded-xl bg-rose-50/70 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/70 p-3">
-                <div className="text-[11px] text-rose-900 dark:text-rose-200">
+                <div className="text-[11px] font-medium text-rose-900 dark:text-rose-200">
                   Perdas
                 </div>
                 <div className="font-display text-2xl font-bold text-rose-700 dark:text-rose-400 tabular-nums mt-0.5">
@@ -906,36 +969,74 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 p-3">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Taxa de acerto
+              <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/35 border border-amber-200/70 dark:border-amber-800/70 p-3">
+                <div className="text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                  Pendentes
                 </div>
-                <div className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
+                <div className="font-display text-2xl font-bold text-amber-700 dark:text-amber-400 tabular-nums mt-0.5">
+                  {multiplePendingCount}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-rose-50/50 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-800/60 p-3">
+                <div className="text-[11px] font-medium text-rose-900 dark:text-rose-200">
+                  Valores perdidos
+                </div>
+                <div className="font-display text-xl sm:text-2xl font-bold text-rose-700 dark:text-rose-400 tabular-nums mt-0.5 truncate">
+                  {multipleTotalLostAmount > 0
+                    ? formatBrlCurrency(multipleTotalLostAmount)
+                    : formatBrlCurrency(0)}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/60 p-3">
+                <div className="text-[11px] font-medium text-emerald-900 dark:text-emerald-200">
+                  Valores ganhos
+                </div>
+                <div className="font-display text-xl sm:text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5 truncate">
+                  {multipleTotalWonAmount > 0
+                    ? formatBrlCurrency(multipleTotalWonAmount)
+                    : formatBrlCurrency(0)}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 p-3">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Taxa de acertos
+                </div>
+                <div className="font-display text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
                   {multipleHitRatePct !== null ? `${multipleHitRatePct}%` : '—'}
                 </div>
               </div>
 
-              <div className="col-span-2 sm:col-span-1 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 p-3">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Saldo líquido
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 p-3">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Taxa de perdas
                 </div>
-                <div
-                  className={`font-display text-2xl font-bold tabular-nums mt-0.5 ${
-                    multipleSettledCount === 0
-                      ? 'text-slate-900 dark:text-slate-100'
-                      : multipleNetBalance >= 0
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-rose-700 dark:text-rose-400'
-                  }`}
-                >
-                  {multipleSettledCount === 0
-                    ? '—'
-                    : `${multipleNetBalance >= 0 ? '+' : '-'}${formatBrlCurrency(
-                        Math.abs(multipleNetBalance)
-                      )}`}
+                <div className="font-display text-2xl font-bold text-rose-700 dark:text-rose-400 tabular-nums mt-0.5">
+                  {multipleLossRatePct !== null ? `${multipleLossRatePct}%` : '—'}
                 </div>
               </div>
             </div>
+
+            {multipleSettledCount > 0 && (
+              <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 px-3.5 py-2 text-xs tabular-nums">
+                <span className="font-medium text-slate-500 dark:text-slate-400">
+                  Saldo líquido
+                </span>
+                <span
+                  className={`font-mono text-sm font-bold ${
+                    multipleNetBalance >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-rose-700 dark:text-rose-400'
+                  }`}
+                >
+                  {`${multipleNetBalance >= 0 ? '+' : '-'}${formatBrlCurrency(
+                    Math.abs(multipleNetBalance)
+                  )}`}
+                </span>
+              </div>
+            )}
 
             {multipleHistory.length > 0 && (
               <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
@@ -1481,11 +1582,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                           >
                                             {meta.label}
                                           </span>
-                                          <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
-                                            {pick.probabilityPct > 0 ? `${pick.probabilityPct}%` : ''}
-                                            {pick.probabilityPct > 0 && pick.odd > 1 ? ' · ' : ''}
-                                            {pick.odd > 1 ? `@${pick.odd.toFixed(2)}` : ''}
-                                          </span>
+                                          <div className="flex items-center gap-2 shrink-0">
+                                            <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                              {pick.probabilityPct > 0 ? `${pick.probabilityPct}%` : ''}
+                                              {pick.probabilityPct > 0 && pick.odd > 1 ? ' · ' : ''}
+                                              {pick.odd > 1 ? `@${pick.odd.toFixed(2)}` : ''}
+                                            </span>
+                                            <LegStatusDot
+                                              status={pick.status}
+                                              isCancelled={isPickCancelled}
+                                            />
+                                          </div>
                                         </div>
 
                                         <p
@@ -1523,75 +1630,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                               </p>
                                             )}
                                           </>
-                                        )}
-
-                                        {item.status !== 'cashed_out' && (
-                                          <div
-                                            role="group"
-                                            aria-label={`Resultado de ${pick.marketLabel} (${pick.homeTeam} × ${pick.awayTeam})`}
-                                            className="grid grid-cols-4 gap-1 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/70"
-                                          >
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                onUpdateMultipleLegStatus(item.id, legIdx, 'won')
-                                              }
-                                              className={`min-h-[28px] px-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
-                                                pick.status === 'won'
-                                                  ? 'bg-emerald-700 text-white'
-                                                  : 'bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                                              }`}
-                                            >
-                                              Acerto
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                onUpdateMultipleLegStatus(item.id, legIdx, 'lost')
-                                              }
-                                              className={`min-h-[28px] px-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
-                                                pick.status === 'lost'
-                                                  ? 'bg-rose-700 text-white'
-                                                  : 'bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                                              }`}
-                                            >
-                                              Perda
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                onUpdateMultipleLegStatus(
-                                                  item.id,
-                                                  legIdx,
-                                                  'cancelled'
-                                                )
-                                              }
-                                              className={`min-h-[28px] px-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
-                                                pick.status === 'cancelled'
-                                                  ? 'bg-slate-600 text-white dark:bg-slate-500'
-                                                  : 'bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                                              }`}
-                                            >
-                                              Canc.
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                onUpdateMultipleLegStatus(
-                                                  item.id,
-                                                  legIdx,
-                                                  'pending'
-                                                )
-                                              }
-                                              className={`min-h-[28px] px-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
-                                                pick.status === 'pending'
-                                                  ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900'
-                                                  : 'bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                                              }`}
-                                            >
-                                              Pend.
-                                            </button>
-                                          </div>
                                         )}
                                       </div>
                                     );
@@ -1778,85 +1816,30 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                   {leg.probabilityPct > 0 ? ` (${leg.probabilityPct}%)` : ''}
                                 </span>
                                 {isLegCancelled ? (
-                                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                                    Anulada · Odd 1.00
-                                  </span>
-                                ) : (
-                                  liveSignal && (
-                                    <span
-                                      className={`text-[11px] font-semibold ${
-                                        liveSignal.positive
-                                          ? 'text-emerald-700 dark:text-emerald-400'
-                                          : 'text-amber-700 dark:text-amber-400'
-                                      }`}
-                                    >
-                                      {liveSignal.label}
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                      Anulada · Odd 1.00
                                     </span>
-                                  )
+                                    <LegStatusDot status={leg.status} isCancelled />
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {liveSignal && (
+                                      <span
+                                        className={`text-[11px] font-semibold ${
+                                          liveSignal.positive
+                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                            : 'text-amber-700 dark:text-amber-400'
+                                        }`}
+                                      >
+                                        {liveSignal.label}
+                                      </span>
+                                    )}
+                                    <LegStatusDot status={leg.status} />
+                                  </div>
                                 )}
                               </div>
                             </div>
-
-                          {item.status !== 'cashed_out' && (
-                            <div
-                              role="group"
-                              aria-label={`Resultado de ${leg.homeTeam} × ${leg.awayTeam}`}
-                              className="grid grid-cols-2 min-[380px]:grid-cols-4 gap-1 pt-2 border-t border-slate-200/60 dark:border-slate-800/80"
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateMultipleLegStatus(item.id, legIdx, 'won')
-                                }
-                                className={`min-h-[36px] px-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                  leg.status === 'won'
-                                    ? 'bg-emerald-700 text-white'
-                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                                }`}
-                              >
-                                Acerto
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateMultipleLegStatus(item.id, legIdx, 'lost')
-                                }
-                                className={`min-h-[36px] px-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                  leg.status === 'lost'
-                                    ? 'bg-rose-700 text-white'
-                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                                }`}
-                              >
-                                Perda
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateMultipleLegStatus(item.id, legIdx, 'cancelled')
-                                }
-                                className={`min-h-[36px] px-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                  leg.status === 'cancelled'
-                                    ? 'bg-slate-600 text-white dark:bg-slate-500'
-                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                                }`}
-                              >
-                                Cancelada
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateMultipleLegStatus(item.id, legIdx, 'pending')
-                                }
-                                className={`min-h-[36px] px-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                  leg.status === 'pending'
-                                    ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900'
-                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                                }`}
-                              >
-                                Pendente
-                              </button>
-                            </div>
-                          )}
                           </div>
                         );
                       })}

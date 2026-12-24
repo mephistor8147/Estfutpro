@@ -45,6 +45,12 @@ import {
 } from './poisson.js';
 import { parseBetSlipOcrText } from './betSlipTextParser.js';
 import { MULTIPLE_COMPETITION_SET } from './competitions.js';
+import {
+  fetchFlashscoreFeedMatches,
+  fetchFlashscoreFixturesForScope,
+  mergeFlashscoreIntoDailyMatches,
+  mergeUniqueFixtures,
+} from './flashscoreProvider.js';
 
 const FIXTURES_TTL_MS = 30 * 60 * 1000;
 const ANALYSIS_TTL_MS = 15 * 60 * 1000;
@@ -626,15 +632,27 @@ export async function getFixturesService(params: {
     };
   }
 
-  const espnFixtures = await fetchEspnLiveFixtures(scope, prefs);
-  if (espnFixtures.length > 0) {
+  const [espnResult, fsResult] = await Promise.allSettled([
+    fetchEspnLiveFixtures(scope, prefs),
+    fetchFlashscoreFixturesForScope(scope, prefs, forceRefresh),
+  ]);
+
+  const espnFixtures = espnResult.status === 'fulfilled' ? espnResult.value : [];
+  const flashscoreFixtures = fsResult.status === 'fulfilled' ? fsResult.value : [];
+  const { fixtures: mergedFixtures } = mergeUniqueFixtures(
+    espnFixtures,
+    flashscoreFixtures,
+    36
+  );
+
+  if (mergedFixtures.length > 0) {
     const updatedAt = new Date().toISOString();
     fixturesCache.set(cacheKey, {
-      fixtures: espnFixtures,
+      fixtures: mergedFixtures,
       updatedAt,
       expiresAt: Date.now() + FIXTURES_TTL_MS,
     });
-    return { fixtures: espnFixtures, updatedAt };
+    return { fixtures: mergedFixtures, updatedAt };
   }
 
   if (!resolveGeminiApiKey()) {
@@ -706,11 +724,52 @@ export async function getDailyBettingMatchesService(params?: {
     return cached.payload;
   }
 
-  const payload = await fetchTodayBettingMatchesViaEspn({
-    oddsMarginPct,
-    includeLive,
-    favoriteLeagues,
-  });
+  const [espnDailyResult, flashscoreDailyResult] = await Promise.allSettled([
+    fetchTodayBettingMatchesViaEspn({
+      oddsMarginPct,
+      includeLive,
+      favoriteLeagues,
+    }),
+    fetchFlashscoreFeedMatches(0, forceRefresh),
+  ]);
+
+  const espnPayload: DailyBetsResponse =
+    espnDailyResult.status === 'fulfilled'
+      ? espnDailyResult.value
+      : {
+          dateLabel: new Intl.DateTimeFormat('pt-BR', {
+            timeZone: 'America/Sao_Paulo',
+            weekday: 'long',
+            day: '2-digit',
+            month: 'long',
+          }).format(new Date()),
+          updatedAt: new Date().toISOString(),
+          oddsMarginPct,
+          totalMatches: 0,
+          matches: [],
+        };
+
+  const flashscoreRaw =
+    flashscoreDailyResult.status === 'fulfilled' ? flashscoreDailyResult.value : [];
+
+  const { matches: mergedMatches, sources } = mergeFlashscoreIntoDailyMatches(
+    espnPayload.matches,
+    flashscoreRaw,
+    {
+      oddsMarginPct,
+      includeLive,
+      favoriteLeagues,
+      maxTotal: 60,
+    }
+  );
+
+  const payload: DailyBetsResponse = {
+    ...espnPayload,
+    updatedAt: new Date().toISOString(),
+    totalMatches: mergedMatches.length,
+    sources,
+    matches: mergedMatches,
+  };
 
   dailyBetsCache.set(cacheKey, {
     payload,
