@@ -1574,15 +1574,15 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                     </div>
 
                     <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                        <span className="font-semibold">Odd</span>
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold uppercase tracking-wide text-[11px]">Odd</span>
                         <input
                           type="text"
                           inputMode="decimal"
                           aria-label={`Odd combinada para ${combo.homeTeam} × ${combo.awayTeam}`}
                           value={comboOddInputs[idx] ?? combo.fairOddEstimate.toFixed(2)}
                           onChange={(e) => handleComboOddChange(idx, e.target.value)}
-                          className="w-20 min-h-[44px] px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-100 text-center focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
+                          className="w-20 min-h-[38px] px-0.5 bg-transparent border-0 border-b border-dashed border-transparent hover:border-emerald-500/60 focus:border-solid focus:border-emerald-500 focus:outline-none font-mono tabular-nums text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-400 text-left transition-colors"
                         />
                       </label>
 
@@ -1709,15 +1709,15 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                   </div>
 
                   <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                      <span className="font-semibold">Odd</span>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-semibold uppercase tracking-wide text-[11px]">Odd</span>
                       <input
                         type="text"
                         inputMode="decimal"
                         aria-label={`Odd para ${leg.homeTeam} × ${leg.awayTeam}`}
                         value={legOddInputs[idx] ?? computeFairLegOdd(leg.probabilityPct)}
                         onChange={(e) => handleLegOddChange(idx, e.target.value)}
-                        className="w-20 min-h-[44px] px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-100 text-center focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
+                        className="w-20 min-h-[38px] px-0.5 bg-transparent border-0 border-b border-dashed border-transparent hover:border-emerald-500/60 focus:border-solid focus:border-emerald-500 focus:outline-none font-mono tabular-nums text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-400 text-left transition-colors"
                       />
                     </label>
 
@@ -1775,7 +1775,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                     }
                   }}
                   placeholder="Ex: 2.50"
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
+                  className="w-full min-h-[44px] px-0.5 bg-transparent border-0 border-b border-dashed border-slate-300/80 dark:border-slate-700/80 hover:border-emerald-500/60 focus:border-solid focus:border-emerald-500 focus:outline-none font-mono tabular-nums text-lg font-extrabold text-emerald-700 dark:text-emerald-400 transition-colors"
                 />
               </div>
 

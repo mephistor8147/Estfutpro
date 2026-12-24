@@ -669,8 +669,8 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
 
                         <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 text-xs">
-                            <label className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
-                              <span className="font-semibold">Odd</span>
+                            <label className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                              <span className="font-semibold uppercase tracking-wide text-[11px]">Odd</span>
                               <input
                                 type="text"
                                 inputMode="decimal"
@@ -682,7 +682,7 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
                                     return next;
                                   })
                                 }
-                                className="w-16 min-h-[36px] px-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs font-bold text-center text-slate-900 dark:text-slate-100"
+                                className="w-16 min-h-[36px] px-0.5 bg-transparent border-0 border-b border-dashed border-transparent hover:border-emerald-500/60 focus:border-solid focus:border-emerald-500 focus:outline-none font-mono tabular-nums text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-400 text-left transition-colors"
                               />
                             </label>
                             <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
@@ -795,8 +795,8 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
                         </div>
 
                         <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2">
-                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                            <span className="font-semibold">Odd</span>
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold uppercase tracking-wide text-[11px]">Odd</span>
                             <input
                               type="text"
                               inputMode="decimal"
@@ -811,7 +811,7 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
                                   return next;
                                 })
                               }
-                              className="w-16 min-h-[36px] px-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs font-bold text-center text-slate-900 dark:text-slate-100"
+                              className="w-16 min-h-[36px] px-0.5 bg-transparent border-0 border-b border-dashed border-transparent hover:border-emerald-500/60 focus:border-solid focus:border-emerald-500 focus:outline-none font-mono tabular-nums text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-400 text-left transition-colors"
                             />
                           </label>
                           <button
@@ -952,8 +952,8 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
                       </div>
 
                       <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2">
-                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                          <span className="font-semibold">Odd combinada</span>
+                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="font-semibold uppercase tracking-wide text-[11px]">Odd combinada</span>
                           <input
                             type="text"
                             inputMode="decimal"
@@ -967,7 +967,7 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
                                 return next;
                               })
                             }
-                            className="w-18 min-h-[36px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs font-bold text-center text-slate-900 dark:text-slate-100"
+                            className="w-20 min-h-[36px] px-0.5 bg-transparent border-0 border-b border-dashed border-transparent hover:border-emerald-500/60 focus:border-solid focus:border-emerald-500 focus:outline-none font-mono tabular-nums text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-400 text-left transition-colors"
                           />
                         </label>
                       </div>
