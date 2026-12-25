@@ -3,20 +3,31 @@ import type {
   ChampionshipScope,
   DailyBetOddsMatch,
   MatchLiveState,
+  MultipleDayFilter,
   SearchPreferences,
+  SerieAMultipleLeg,
+  SerieAMultipleTip,
   SuggestedFixture,
+  SuperCombinedLeg,
+  SuperCombinedTip,
+  SuperSameGameCombo,
+  SuperTipMarketCategory,
 } from '../types/football.js';
 import { computePoissonMarketsFromLambdas } from './poisson.js';
 import { computeLiveInPlayMarkets } from './sportsbookEngine.js';
 
-const FLASHSCORE_FEED_BASE = 'https://global.flashscore.ninja/2/x/feed/';
+const FLASHSCORE_BR_FEED_BASE = 'https://global.flashscore.ninja/401/x/feed/';
+const FLASHSCORE_EN_FEED_BASE = 'https://global.flashscore.ninja/2/x/feed/';
 const FLASHSCORE_LOGO_BASE = 'https://static.flashscore.com/res/image/data/';
 const FLASHSCORE_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const FLASHSCORE_FSIGN = 'SW9D1eZo';
 const FLASHSCORE_TODAY_TTL_MS = 45 * 1000;
 const FLASHSCORE_TOMORROW_TTL_MS = 10 * 60 * 1000;
+const FLASHSCORE_HISTORY_TTL_MS = 30 * 60 * 1000;
 const FLASHSCORE_TIMEOUT_MS = 5500;
+const FLASHSCORE_HISTORY_TIMEOUT_MS = 4500;
+const SAFE_EVENT_ID_RE = /^[A-Za-z0-9_-]{4,24}$/;
 
 const BRT_DAY_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Sao_Paulo',
@@ -226,12 +237,28 @@ function cleanText(raw: string | undefined, maxLen = 120): string {
     .slice(0, maxLen);
 }
 
-function translateCountry(countryRaw: string): string {
-  const key = countryRaw.toLowerCase().trim();
-  if (COUNTRY_PT_BR[key]) return COUNTRY_PT_BR[key];
-  return countryRaw
+function normalizeKey(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+    .trim();
+}
+
+function translateCountry(countryRaw: string): string {
+  const rawTrimmed = countryRaw.trim();
+  const key = rawTrimmed.toLowerCase();
+  if (COUNTRY_PT_BR[key]) return COUNTRY_PT_BR[key];
+  // Project /401/ (flashscore.com.br) already returns properly accented Portuguese country names
+  if (/[À-ÖØ-öø-ÿ]/.test(rawTrimmed) && rawTrimmed !== rawTrimmed.toUpperCase()) {
+    return rawTrimmed;
+  }
+  if (rawTrimmed !== rawTrimmed.toUpperCase() && rawTrimmed.length > 0) {
+    return rawTrimmed;
+  }
+  return rawTrimmed
+    .toLowerCase()
+    .replace(/(^|[\s-])(\p{L})/gu, (_, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
 }
 
 function mapFlashscoreLeagueSlug(
@@ -239,8 +266,8 @@ function mapFlashscoreLeagueSlug(
   leagueRaw: string,
   pathRaw: string
 ): { slug: string; competition: string; tier: 1 | 2 | 3 } {
-  const country = countryRaw.toLowerCase().trim();
-  const league = leagueRaw.toLowerCase().trim();
+  const country = normalizeKey(countryRaw);
+  const league = normalizeKey(leagueRaw);
   const path = pathRaw.toLowerCase().trim();
   const leagueOnly = leagueRaw.includes(':')
     ? leagueRaw.split(':').slice(1).join(':').trim()
@@ -251,7 +278,7 @@ function mapFlashscoreLeagueSlug(
   let tier: 1 | 2 | 3 = 3;
 
   // Well-known competitions mapped to existing ESPN league slugs for flags, favorites & scope matching
-  if (country === 'brazil') {
+  if (country === 'brazil' || country === 'brasil') {
     if (path.includes('/serie-a-betano/') || /\bserie a\b/.test(league)) {
       slug = 'bra.1';
       competition = 'Brasileirão Série A';
@@ -288,7 +315,7 @@ function mapFlashscoreLeagueSlug(
       slug = 'bra.other';
       tier = 3;
     }
-  } else if (country === 'england') {
+  } else if (country === 'england' || country === 'inglaterra') {
     if (/premier league/.test(league) && !/women|u21|u18|cup/.test(league)) {
       slug = 'eng.1';
       competition = 'Premier League';
@@ -308,7 +335,7 @@ function mapFlashscoreLeagueSlug(
     } else {
       slug = 'eng.other';
     }
-  } else if (country === 'spain') {
+  } else if (country === 'spain' || country === 'espanha') {
     if (/laliga\b/.test(league) && !/laliga2|women/.test(league)) {
       slug = 'esp.1';
       competition = 'La Liga';
@@ -324,7 +351,7 @@ function mapFlashscoreLeagueSlug(
     } else {
       slug = 'esp.other';
     }
-  } else if (country === 'italy') {
+  } else if (country === 'italy' || country === 'italia') {
     if (/\bserie a\b/.test(league) && !/women/.test(league)) {
       slug = 'ita.1';
       competition = 'Serie A (Itália)';
@@ -340,7 +367,7 @@ function mapFlashscoreLeagueSlug(
     } else {
       slug = 'ita.other';
     }
-  } else if (country === 'germany') {
+  } else if (country === 'germany' || country === 'alemanha') {
     if (/\bbundesliga\b/.test(league) && !/2\.|3\.|women|u19/.test(league)) {
       slug = 'ger.1';
       competition = 'Bundesliga';
@@ -356,7 +383,7 @@ function mapFlashscoreLeagueSlug(
     } else {
       slug = 'ger.other';
     }
-  } else if (country === 'france') {
+  } else if (country === 'france' || country === 'franca') {
     if (/\bligue 1\b/.test(league) && !/women/.test(league)) {
       slug = 'fra.1';
       competition = 'Ligue 1';
@@ -384,7 +411,7 @@ function mapFlashscoreLeagueSlug(
     } else {
       slug = 'por.other';
     }
-  } else if (country === 'netherlands') {
+  } else if (country === 'netherlands' || country === 'holanda' || country === 'paises baixos') {
     if (/eredivisie/.test(league) && !/women/.test(league)) {
       slug = 'ned.1';
       competition = 'Eredivisie';
@@ -392,7 +419,7 @@ function mapFlashscoreLeagueSlug(
     } else {
       slug = 'ned.other';
     }
-  } else if (country === 'belgium') {
+  } else if (country === 'belgium' || country === 'belgica') {
     if (/jupiler pro league/.test(league)) {
       slug = 'bel.1';
       competition = 'Pro League (Bélgica)';
@@ -400,7 +427,7 @@ function mapFlashscoreLeagueSlug(
     } else {
       slug = 'bel.other';
     }
-  } else if (country === 'turkey') {
+  } else if (country === 'turkey' || country === 'turquia') {
     if (/super lig/.test(league)) {
       slug = 'tur.1';
       competition = 'Süper Lig (Turquia)';
@@ -479,60 +506,60 @@ function mapFlashscoreLeagueSlug(
   } else if (country === 'japan') {
     slug = /j1 league/.test(league) ? 'jpn.1' : 'jpn.other';
     if (slug === 'jpn.1') tier = 2;
-  } else if (country === 'saudi arabia') {
-    slug = /saudi professional league/.test(league) ? 'ksa.1' : 'ksa.other';
+  } else if (country === 'saudi arabia' || country === 'arabia saudita') {
+    slug = /saudi professional league|liga profissional/.test(league) ? 'ksa.1' : 'ksa.other';
     if (slug === 'ksa.1') tier = 2;
   } else if (country === 'china') {
-    slug = /super league/.test(league) ? 'chn.1' : 'chn.other';
+    slug = /super league|superliga/.test(league) ? 'chn.1' : 'chn.other';
     if (slug === 'chn.1') tier = 2;
   } else if (country === 'australia') {
-    slug = /a-league/.test(league) && !/women/.test(league) ? 'aus.1' : 'aus.other';
+    slug = /a-league/.test(league) && !/women|feminino/.test(league) ? 'aus.1' : 'aus.other';
     if (slug === 'aus.1') tier = 2;
   } else if (country === 'india') {
     slug = /super league|i-league/.test(league) ? 'ind.1' : 'ind.other';
     if (slug === 'ind.1') tier = 2;
-  } else if (country === 'south africa') {
+  } else if (country === 'south africa' || country === 'africa do sul') {
     slug = /premiership/.test(league) ? 'rsa.1' : 'rsa.other';
     if (slug === 'rsa.1') tier = 2;
-  } else if (country === 'egypt' && /premier league/.test(league)) {
+  } else if ((country === 'egypt' || country === 'egito') && /premier league/.test(league)) {
     slug = 'egy.1';
     tier = 2;
-  } else if (country === 'morocco' && /botola pro/.test(league)) {
+  } else if ((country === 'morocco' || country === 'marrocos') && /botola pro/.test(league)) {
     slug = 'mar.1';
     tier = 2;
-  } else if (country === 'tunisia' && /ligue professionnelle 1/.test(league)) {
+  } else if ((country === 'tunisia') && /ligue professionnelle 1/.test(league)) {
     slug = 'tun.1';
     tier = 2;
-  } else if (country === 'algeria' && /ligue 1/.test(league)) {
+  } else if ((country === 'algeria' || country === 'argelia') && /ligue 1/.test(league)) {
     slug = 'alg.1';
     tier = 2;
-  } else if (country === 'united arab emirates' && /uae league/.test(league)) {
+  } else if ((country === 'united arab emirates' || country === 'emirados arabes unidos') && /uae league/.test(league)) {
     slug = 'uae.1';
     tier = 2;
-  } else if (country === 'iran' && /persian gulf/.test(league)) {
+  } else if ((country === 'iran' || country === 'ira') && /persian gulf|golfo persico/.test(league)) {
     slug = 'irn.1';
     tier = 2;
-  } else if (country === 'thailand' && /thai league 1/.test(league)) {
+  } else if ((country === 'thailand' || country === 'tailandia') && /thai league 1/.test(league)) {
     slug = 'tha.1';
     tier = 2;
-  } else if (country === 'indonesia' && /super league|liga 1/.test(league)) {
+  } else if ((country === 'indonesia') && /super league|liga 1/.test(league)) {
     slug = 'idn.1';
     tier = 2;
-  } else if (country === 'jamaica' && /premier league/.test(league)) {
+  } else if ((country === 'jamaica') && /premier league/.test(league)) {
     slug = 'jam.1';
     tier = 2;
-  } else if (country === 'jordan' && /premier league/.test(league)) {
+  } else if ((country === 'jordan' || country === 'jordania') && /premier league/.test(league)) {
     slug = 'jor.1';
     tier = 2;
-  } else if (country === 'israel' && /state cup|ligat/.test(league)) {
+  } else if ((country === 'israel') && /state cup|ligat|copa/.test(league)) {
     slug = 'isr.1';
     tier = 2;
-  } else if (country === 'europe') {
-    if (/champions league/.test(league) && !/women|youth/.test(league)) {
+  } else if (country === 'europe' || country === 'europa') {
+    if (/champions league|liga dos campeoes/.test(league) && !/women|youth|feminino|sub/.test(league)) {
       slug = 'uefa.champions';
       competition = 'UEFA Champions League';
       tier = 1;
-    } else if (/europa league/.test(league)) {
+    } else if (/europa league|liga europa/.test(league)) {
       slug = 'uefa.europa';
       competition = 'UEFA Europa League';
       tier = 1;
@@ -540,19 +567,19 @@ function mapFlashscoreLeagueSlug(
       slug = 'uefa.europa.conf';
       competition = 'UEFA Conference League';
       tier = 1;
-    } else if (/nations league/.test(league)) {
+    } else if (/nations league|liga das nacoes/.test(league)) {
       slug = 'uefa.nations';
       competition = 'UEFA Nations League';
       tier = 1;
     } else {
       slug = 'uefa.other';
     }
-  } else if (country === 'south america') {
-    if (/libertadores/.test(league) && !/women|u20/.test(league)) {
+  } else if (country === 'south america' || country === 'america do sul') {
+    if (/libertadores/.test(league) && !/women|u20|feminino|sub/.test(league)) {
       slug = 'conmebol.libertadores';
       competition = 'Copa Libertadores';
       tier = 1;
-    } else if (/sudamericana/.test(league)) {
+    } else if (/sudamericana|sul-americana/.test(league)) {
       slug = 'conmebol.sudamericana';
       competition = 'Copa Sul-Americana';
       tier = 1;
@@ -724,6 +751,33 @@ function parseFlashscoreFeed(rawText: string, nowMs: number): FlashscoreRawMatch
   return matches;
 }
 
+async function fetchFeedTextFromSource(
+  url: string,
+  referer: string
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FLASHSCORE_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': FLASHSCORE_USER_AGENT,
+        'X-Fsign': FLASHSCORE_FSIGN,
+        Referer: referer,
+        Accept: 'text/plain,*/*',
+      },
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (!text || text.length < 20 || !text.includes('AA÷')) return null;
+    return text;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchFlashscoreFeedMatches(
   dayOffset: 0 | 1 = 0,
   forceRefresh = false
@@ -734,36 +788,29 @@ export async function fetchFlashscoreFeedMatches(
     return cached.matches;
   }
 
-  const url = `${FLASHSCORE_FEED_BASE}f_1_${safeOffset}_-3_en_1`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FLASHSCORE_TIMEOUT_MS);
+  const sources = [
+    {
+      url: `${FLASHSCORE_BR_FEED_BASE}f_1_${safeOffset}_-3_pt-br_1`,
+      referer: 'https://www.flashscore.com.br/',
+    },
+    {
+      url: `${FLASHSCORE_EN_FEED_BASE}f_1_${safeOffset}_-3_en_1`,
+      referer: 'https://www.flashscore.com/',
+    },
+  ];
 
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': FLASHSCORE_USER_AGENT,
-        'X-Fsign': FLASHSCORE_FSIGN,
-        Referer: 'https://www.flashscore.com/',
-        Accept: 'text/plain,*/*',
-      },
-    });
-    if (!res.ok) {
-      return [];
-    }
-    const text = await res.text();
-    if (!text || text.length < 20 || !text.includes('AA÷')) {
-      return [];
-    }
+  for (const source of sources) {
+    const text = await fetchFeedTextFromSource(source.url, source.referer);
+    if (!text) continue;
     const matches = parseFlashscoreFeed(text, Date.now());
-    const ttl = safeOffset === 0 ? FLASHSCORE_TODAY_TTL_MS : FLASHSCORE_TOMORROW_TTL_MS;
-    rawFeedCache.set(safeOffset, { matches, expiresAt: Date.now() + ttl });
-    return matches;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
+    if (matches.length > 0) {
+      const ttl = safeOffset === 0 ? FLASHSCORE_TODAY_TTL_MS : FLASHSCORE_TOMORROW_TTL_MS;
+      rawFeedCache.set(safeOffset, { matches, expiresAt: Date.now() + ttl });
+      return matches;
+    }
   }
+
+  return [];
 }
 
 const TEAM_NOISE_WORDS = new Set([
@@ -892,8 +939,10 @@ function formatFixtureDateLabel(
 
 function matchesScope(m: FlashscoreRawMatch, scope: ChampionshipScope): boolean {
   if (scope === 'brasil') {
+    const normCountry = normalizeKey(m.country);
     return (
-      m.country.toLowerCase() === 'brazil' ||
+      normCountry === 'brazil' ||
+      normCountry === 'brasil' ||
       m.leagueSlug.startsWith('bra.') ||
       m.leagueSlug.startsWith('conmebol.')
     );
@@ -1277,5 +1326,711 @@ export function mergeFlashscoreIntoDailyMatches(
   return {
     matches: combined,
     sources,
+  };
+}
+
+interface FlashscoreTeamHistoryLambdas {
+  lambdaHome: number;
+  lambdaAway: number;
+  homeSample: number;
+  awaySample: number;
+  homeAvgScored: number;
+  homeAvgConceded: number;
+  awayAvgScored: number;
+  awayAvgConceded: number;
+  isRealHistory: boolean;
+}
+
+const historyCache = new Map<
+  string,
+  { stats: FlashscoreTeamHistoryLambdas; expiresAt: number }
+>();
+
+interface ParsedFormSummary {
+  sample: number;
+  scored: number;
+  conceded: number;
+  wins: number;
+  draws: number;
+  losses: number;
+}
+
+function parseFlashscoreFormSection(
+  sectionText: string,
+  targetTeam: string,
+  maxMatches = 10
+): ParsedFormSummary {
+  const rows = sectionText.split('~KC÷').slice(1);
+  let sample = 0;
+  let totalWeight = 0;
+  let weightedScored = 0;
+  let weightedConceded = 0;
+  let wins = 0;
+  let draws = 0;
+  let losses = 0;
+
+  for (const row of rows) {
+    if (sample >= maxMatches) break;
+    const fields = new Map<string, string>();
+    for (const part of row.split('¬')) {
+      const sep = part.indexOf('÷');
+      if (sep <= 0) continue;
+      fields.set(part.slice(0, sep), part.slice(sep + 1));
+    }
+    const ac = fields.get('AC') || '';
+    if (ac && ac !== '3') continue; // keep finished games only
+
+    const kuRaw = fields.get('KU');
+    const ktRaw = fields.get('KT');
+    if (kuRaw === undefined || ktRaw === undefined || kuRaw === '' || ktRaw === '') continue;
+    const homeGoals = Number(kuRaw);
+    const awayGoals = Number(ktRaw);
+    if (!Number.isFinite(homeGoals) || !Number.isFinite(awayGoals)) continue;
+    if (homeGoals < 0 || awayGoals < 0 || homeGoals > 20 || awayGoals > 20) continue;
+
+    const ks = (fields.get('KS') || '').toLowerCase();
+    const rowHome = cleanText((fields.get('FH') || fields.get('KJ') || '').replace(/^\*/, ''), 80);
+    const rowAway = cleanText((fields.get('FK') || fields.get('KK') || '').replace(/^\*/, ''), 80);
+
+    let isHome: boolean | null = null;
+    if (ks === 'home') isHome = true;
+    else if (ks === 'away') isHome = false;
+    else if (rowHome && teamNamesLikelyMatch(rowHome, targetTeam)) isHome = true;
+    else if (rowAway && teamNamesLikelyMatch(rowAway, targetTeam)) isHome = false;
+    if (isHome === null) continue;
+
+    const gf = isHome ? homeGoals : awayGoals;
+    const ga = isHome ? awayGoals : homeGoals;
+    // Recency weighting: most recent games carry slightly more weight
+    const weight = sample < 5 ? 1.2 : 0.85;
+    weightedScored += gf * weight;
+    weightedConceded += ga * weight;
+    totalWeight += weight;
+    if (gf > ga) wins++;
+    else if (gf === ga) draws++;
+    else losses++;
+    sample++;
+  }
+
+  return {
+    sample,
+    scored: totalWeight > 0 ? weightedScored / totalWeight : 1.25,
+    conceded: totalWeight > 0 ? weightedConceded / totalWeight : 1.25,
+    wins,
+    draws,
+    losses,
+  };
+}
+
+function parseTeamHistoryFromFeed(
+  rawText: string,
+  homeTeam: string,
+  awayTeam: string,
+  fallbackMatch: FlashscoreRawMatch
+): FlashscoreTeamHistoryLambdas {
+  const baseline = computeBaselineLambdasForFlashscoreMatch(fallbackMatch);
+  const kaParts = rawText.split('~KA÷');
+  const totalSection =
+    kaParts.find((part) => /^total\b/i.test(part.trim())) ||
+    kaParts.find((part) => /^overall\b/i.test(part.trim())) ||
+    '';
+
+  if (!totalSection) {
+    return {
+      lambdaHome: baseline.lambdaHome,
+      lambdaAway: baseline.lambdaAway,
+      homeSample: 0,
+      awaySample: 0,
+      homeAvgScored: baseline.lambdaHome,
+      homeAvgConceded: baseline.lambdaAway,
+      awayAvgScored: baseline.lambdaAway,
+      awayAvgConceded: baseline.lambdaHome,
+      isRealHistory: false,
+    };
+  }
+
+  const kbSections = totalSection.split('~KB÷').slice(1);
+  // Under KA÷Total, Flashscore orders sections: Home last matches, Away last matches, H2H
+  const homeSection = kbSections[0] || '';
+  const awaySection = kbSections[1] || '';
+
+  const homeForm = parseFlashscoreFormSection(homeSection, homeTeam, 10);
+  const awayForm = parseFlashscoreFormSection(awaySection, awayTeam, 10);
+
+  if (homeForm.sample < 3 && awayForm.sample < 3) {
+    return {
+      lambdaHome: baseline.lambdaHome,
+      lambdaAway: baseline.lambdaAway,
+      homeSample: homeForm.sample,
+      awaySample: awayForm.sample,
+      homeAvgScored: Number(homeForm.scored.toFixed(2)),
+      homeAvgConceded: Number(homeForm.conceded.toFixed(2)),
+      awayAvgScored: Number(awayForm.scored.toFixed(2)),
+      awayAvgConceded: Number(awayForm.conceded.toFixed(2)),
+      isRealHistory: false,
+    };
+  }
+
+  // Empirical Bayes shrinkage toward neutral league baseline (1.35 / 1.15) to avoid noisy extremes
+  const shrinkHome = homeForm.sample >= 3 ? homeForm.sample / (homeForm.sample + 4) : 0;
+  const shrinkAway = awayForm.sample >= 3 ? awayForm.sample / (awayForm.sample + 4) : 0;
+
+  const hAtk = 1.32 * (1 - shrinkHome) + homeForm.scored * shrinkHome;
+  const hDef = 1.25 * (1 - shrinkHome) + homeForm.conceded * shrinkHome;
+  const aAtk = 1.18 * (1 - shrinkAway) + awayForm.scored * shrinkAway;
+  const aDef = 1.28 * (1 - shrinkAway) + awayForm.conceded * shrinkAway;
+
+  // Apply mild home-field multiplier
+  const rawLambdaHome = ((hAtk + aDef) / 2) * 1.07;
+  const rawLambdaAway = ((aAtk + hDef) / 2) * 0.94;
+
+  return {
+    lambdaHome: Number(Math.max(0.55, Math.min(2.85, rawLambdaHome)).toFixed(2)),
+    lambdaAway: Number(Math.max(0.45, Math.min(2.55, rawLambdaAway)).toFixed(2)),
+    homeSample: homeForm.sample,
+    awaySample: awayForm.sample,
+    homeAvgScored: Number(homeForm.scored.toFixed(2)),
+    homeAvgConceded: Number(homeForm.conceded.toFixed(2)),
+    awayAvgScored: Number(awayForm.scored.toFixed(2)),
+    awayAvgConceded: Number(awayForm.conceded.toFixed(2)),
+    isRealHistory: true,
+  };
+}
+
+export async function fetchFlashscoreTeamHistoryAndLambdas(
+  match: FlashscoreRawMatch
+): Promise<FlashscoreTeamHistoryLambdas> {
+  const baseline = computeBaselineLambdasForFlashscoreMatch(match);
+  if (!SAFE_EVENT_ID_RE.test(match.id)) {
+    return {
+      lambdaHome: baseline.lambdaHome,
+      lambdaAway: baseline.lambdaAway,
+      homeSample: 0,
+      awaySample: 0,
+      homeAvgScored: baseline.lambdaHome,
+      homeAvgConceded: baseline.lambdaAway,
+      awayAvgScored: baseline.lambdaAway,
+      awayAvgConceded: baseline.lambdaHome,
+      isRealHistory: false,
+    };
+  }
+
+  const cached = historyCache.get(match.id);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.stats;
+  }
+
+  const url = `${FLASHSCORE_BR_FEED_BASE}df_hh_1_${match.id}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FLASHSCORE_HISTORY_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': FLASHSCORE_USER_AGENT,
+        'X-Fsign': FLASHSCORE_FSIGN,
+        Referer: 'https://www.flashscore.com.br/',
+        Accept: 'text/plain,*/*',
+      },
+    });
+    if (!res.ok) {
+      throw new Error('HTTP error');
+    }
+    const text = await res.text();
+    if (!text || text.length < 40) {
+      throw new Error('Empty history');
+    }
+    const stats = parseTeamHistoryFromFeed(text, match.homeTeam, match.awayTeam, match);
+    historyCache.set(match.id, { stats, expiresAt: Date.now() + FLASHSCORE_HISTORY_TTL_MS });
+    return stats;
+  } catch {
+    const fallback: FlashscoreTeamHistoryLambdas = {
+      lambdaHome: baseline.lambdaHome,
+      lambdaAway: baseline.lambdaAway,
+      homeSample: 0,
+      awaySample: 0,
+      homeAvgScored: baseline.lambdaHome,
+      homeAvgConceded: baseline.lambdaAway,
+      awayAvgScored: baseline.lambdaAway,
+      awayAvgConceded: baseline.lambdaHome,
+      isRealHistory: false,
+    };
+    historyCache.set(match.id, { stats: fallback, expiresAt: Date.now() + 5 * 60 * 1000 });
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface FlashscoreCandidatePick {
+  category: SuperTipMarketCategory;
+  categoryLabel: string;
+  marketLabel: string;
+  probabilityPct: number;
+  statHighlight: string;
+  rationale: string;
+}
+
+function buildRationaleSuffix(stats: FlashscoreTeamHistoryLambdas): string {
+  if (!stats.isRealHistory) {
+    return 'Estimativa base via Flashscore.com.br (sem histórico recente completo).';
+  }
+  return `Histórico real Flashscore.com.br (${stats.homeSample}J mandante · média ${stats.homeAvgScored.toFixed(1)} pró / ${stats.homeAvgConceded.toFixed(1)} contra; ${stats.awaySample}J visitante · ${stats.awayAvgScored.toFixed(1)} pró / ${stats.awayAvgConceded.toFixed(1)} contra).`;
+}
+
+function buildCandidatePicksForMatch(
+  match: FlashscoreRawMatch,
+  stats: FlashscoreTeamHistoryLambdas
+): {
+  snap: ReturnType<typeof computePoissonMarketsFromLambdas>;
+  picks: FlashscoreCandidatePick[];
+} {
+  const snap = computePoissonMarketsFromLambdas(stats.lambdaHome, stats.lambdaAway);
+  const totalXg = stats.lambdaHome + stats.lambdaAway;
+  const suffix = buildRationaleSuffix(stats);
+
+  const picks: FlashscoreCandidatePick[] = [];
+
+  // Result / double chance pick
+  if (snap.homeWinPct >= snap.awayWinPct) {
+    if (snap.homeWinPct >= 56) {
+      picks.push({
+        category: 'result',
+        categoryLabel: 'Resultado',
+        marketLabel: `Vitória: ${match.homeTeam}`,
+        probabilityPct: snap.homeWinPct,
+        statHighlight: `xG ${stats.lambdaHome.toFixed(2)} x ${stats.lambdaAway.toFixed(2)}`,
+        rationale: `${match.homeTeam} projeta vantagem como mandante. ${suffix}`,
+      });
+    } else {
+      picks.push({
+        category: 'result',
+        categoryLabel: 'Resultado',
+        marketLabel: `Dupla chance: ${match.homeTeam} ou Empate`,
+        probabilityPct: snap.homeDoubleChancePct,
+        statHighlight: `Casa/Empate ${snap.homeDoubleChancePct}%`,
+        rationale: `Maior proteção para o mandante em confronto equilibrado. ${suffix}`,
+      });
+    }
+  } else {
+    if (snap.awayWinPct >= 56) {
+      picks.push({
+        category: 'result',
+        categoryLabel: 'Resultado',
+        marketLabel: `Vitória: ${match.awayTeam}`,
+        probabilityPct: snap.awayWinPct,
+        statHighlight: `xG ${stats.lambdaHome.toFixed(2)} x ${stats.lambdaAway.toFixed(2)}`,
+        rationale: `${match.awayTeam} projeta superioridade mesmo fora de casa. ${suffix}`,
+      });
+    } else {
+      picks.push({
+        category: 'result',
+        categoryLabel: 'Resultado',
+        marketLabel: `Dupla chance: ${match.awayTeam} ou Empate`,
+        probabilityPct: snap.awayDoubleChancePct,
+        statHighlight: `Fora/Empate ${snap.awayDoubleChancePct}%`,
+        rationale: `Proteção favorável ao visitante pela forma recente. ${suffix}`,
+      });
+    }
+  }
+
+  // Goals pick
+  if (snap.over15Pct >= snap.under35Pct && snap.over15Pct >= 62) {
+    picks.push({
+      category: 'goals',
+      categoryLabel: 'Gols',
+      marketLabel: 'Mais de 1,5 gols',
+      probabilityPct: snap.over15Pct,
+      statHighlight: `Média esp. ${totalXg.toFixed(2)} gols`,
+      rationale: `Projeção ofensiva combinada sustenta pelo menos 2 gols na partida. ${suffix}`,
+    });
+  } else {
+    picks.push({
+      category: 'goals',
+      categoryLabel: 'Gols',
+      marketLabel: 'Menos de 3,5 gols',
+      probabilityPct: snap.under35Pct,
+      statHighlight: `Média esp. ${totalXg.toFixed(2)} gols`,
+      rationale: `Tendência de placar controlado com baixa projeção de goleada. ${suffix}`,
+    });
+  }
+
+  // BTTS pick
+  const bttsNoPct = Math.max(5, Math.min(95, 100 - snap.bttsPct));
+  if (snap.bttsPct >= bttsNoPct) {
+    picks.push({
+      category: 'btts',
+      categoryLabel: 'Ambas marcam',
+      marketLabel: 'Ambas marcam: Sim',
+      probabilityPct: snap.bttsPct,
+      statHighlight: `Ambos ataques ativos`,
+      rationale: `Histórico indica regularidade ofensiva e espaços defensivos nos dois lados. ${suffix}`,
+    });
+  } else {
+    picks.push({
+      category: 'btts',
+      categoryLabel: 'Ambas marcam',
+      marketLabel: 'Ambas marcam: Não',
+      probabilityPct: bttsNoPct,
+      statHighlight: `Prob. clean sheet ${Math.min(90, Math.round(bttsNoPct))}%`,
+      rationale: `Ao menos uma equipe tem média ofensiva baixa no recorte recente. ${suffix}`,
+    });
+  }
+
+  return { snap, picks };
+}
+
+function formatFairOdd(probabilityPct: number): number {
+  const safe = Math.max(0.05, Math.min(0.98, probabilityPct / 100));
+  return Number(Math.max(1.03, Math.min(20, 1 / safe)).toFixed(2));
+}
+
+function filterMatchesByDay(
+  matches: FlashscoreRawMatch[],
+  dayFilter: MultipleDayFilter,
+  todayBrtIso: string,
+  tomorrowBrtIso: string
+): FlashscoreRawMatch[] {
+  return matches.filter((m) => {
+    const isLive = m.state === 'in';
+    const evDay = BRT_DAY_FORMATTER.format(new Date(m.timestamp));
+    if (dayFilter === 'today') return isLive || evDay === todayBrtIso;
+    if (dayFilter === 'tomorrow') return !isLive && evDay === tomorrowBrtIso;
+    return true;
+  });
+}
+
+function sortFlashscoreTipCandidates(matches: FlashscoreRawMatch[]): FlashscoreRawMatch[] {
+  return [...matches].sort((a, b) => {
+    // Prefer pre-match games first so generated tips are actionable, then live
+    if (a.state !== b.state) return a.state === 'pre' ? -1 : 1;
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    return a.timestamp - b.timestamp;
+  });
+}
+
+export async function buildMultipleTipViaFlashscore(
+  leagueKey: string,
+  legCount: number,
+  dayFilter: MultipleDayFilter
+): Promise<SerieAMultipleTip | null> {
+  const now = Date.now();
+  const todayBrtIso = BRT_DAY_FORMATTER.format(new Date(now));
+  const tomorrowBrtIso = BRT_DAY_FORMATTER.format(new Date(now + 24 * 60 * 60 * 1000));
+
+  const fetchToday = dayFilter !== 'tomorrow';
+  const fetchTomorrow = dayFilter === 'tomorrow' || dayFilter === 'all';
+  const [todayMatches, tomorrowMatches] = await Promise.all([
+    fetchToday ? fetchFlashscoreFeedMatches(0) : Promise.resolve([]),
+    fetchTomorrow ? fetchFlashscoreFeedMatches(1) : Promise.resolve([]),
+  ]);
+
+  const seenIds = new Set<string>();
+  const allUnique: FlashscoreRawMatch[] = [];
+  for (const m of [...todayMatches, ...tomorrowMatches]) {
+    if (seenIds.has(m.id)) continue;
+    seenIds.add(m.id);
+    allUnique.push(m);
+  }
+
+  let dayScoped = filterMatchesByDay(allUnique, dayFilter, todayBrtIso, tomorrowBrtIso);
+  if (dayScoped.length === 0) return null;
+
+  const isGlobalKey =
+    leagueKey === 'today' || leagueKey === 'tomorrow' || leagueKey === 'world';
+  let usedLeagueFallback = false;
+  if (!isGlobalKey) {
+    const leagueMatches = dayScoped.filter((m) => m.leagueSlug === leagueKey);
+    if (leagueMatches.length > 0) {
+      dayScoped = leagueMatches;
+    } else {
+      usedLeagueFallback = true;
+    }
+  }
+
+  const ordered = sortFlashscoreTipCandidates(dayScoped);
+  const samplePool = ordered.slice(0, Math.min(ordered.length, Math.max(legCount + 4, 10)));
+
+  const analyzed = await Promise.all(
+    samplePool.map(async (match) => {
+      const stats = await fetchFlashscoreTeamHistoryAndLambdas(match);
+      const { picks } = buildCandidatePicksForMatch(match, stats);
+      const bestPick = [...picks].sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
+      return { match, stats, bestPick };
+    })
+  );
+
+  // Favor entries backed by real team history first, then highest safe probability
+  analyzed.sort((a, b) => {
+    if (a.stats.isRealHistory !== b.stats.isRealHistory) {
+      return a.stats.isRealHistory ? -1 : 1;
+    }
+    if (a.match.tier !== b.match.tier) return a.match.tier - b.match.tier;
+    return b.bestPick.probabilityPct - a.bestPick.probabilityPct;
+  });
+
+  const selected = analyzed.slice(0, legCount);
+  if (selected.length === 0) return null;
+
+  const legs: SerieAMultipleLeg[] = selected.map(({ match, stats, bestPick }) => ({
+    eventId: `fs_${match.id}`,
+    leagueSlug: match.leagueSlug,
+    homeTeam: match.homeTeam,
+    awayTeam: match.awayTeam,
+    homeShortCode: match.homeShortCode,
+    awayShortCode: match.awayShortCode,
+    homeLogoUrl: match.homeLogoUrl,
+    awayLogoUrl: match.awayLogoUrl,
+    homeColor: match.homeColor,
+    awayColor: match.awayColor,
+    competition: match.competition,
+    dateLabel: formatFixtureDateLabel(match, todayBrtIso, tomorrowBrtIso),
+    marketLabel: bestPick.marketLabel,
+    probabilityPct: bestPick.probabilityPct,
+    expectedGoalsHome: stats.lambdaHome,
+    expectedGoalsAway: stats.lambdaAway,
+    expectedCardsTotal: null,
+    expectedCornersTotal: null,
+    rationale: bestPick.rationale,
+  }));
+
+  const combinedProb = legs.reduce(
+    (acc, leg) => acc * Math.max(0.05, Math.min(0.98, leg.probabilityPct / 100)),
+    1
+  );
+  const combinedProbabilityPct = Number(Math.max(1, Math.min(99, combinedProb * 100)).toFixed(1));
+  const fairOddEstimate = Number(
+    Math.max(1.05, Math.min(250, 1 / Math.max(0.004, combinedProb))).toFixed(2)
+  );
+
+  const dayLabel =
+    dayFilter === 'tomorrow'
+      ? 'Jogos de Amanhã'
+      : dayFilter === 'today'
+        ? 'Jogos de Hoje'
+        : 'Próximos Jogos';
+
+  const competitionLabel =
+    !isGlobalKey && !usedLeagueFallback
+      ? `${legs[0].competition} · Flashscore.com.br`
+      : `${dayLabel} · Flashscore.com.br`;
+
+  return {
+    leagueSlug: leagueKey,
+    requestedCount: legCount,
+    onlyToday: dayFilter === 'today',
+    dayFilter,
+    competition: competitionLabel,
+    updatedAt: new Date().toISOString(),
+    legs,
+    combinedProbabilityPct,
+    fairOddEstimate,
+    sourceUrl: 'https://www.flashscore.com.br/',
+  };
+}
+
+export async function buildSuperCombinedTipViaFlashscore(): Promise<SuperCombinedTip | null> {
+  const now = Date.now();
+  const todayBrtIso = BRT_DAY_FORMATTER.format(new Date(now));
+  const tomorrowBrtIso = BRT_DAY_FORMATTER.format(new Date(now + 24 * 60 * 60 * 1000));
+
+  const todayRaw = await fetchFlashscoreFeedMatches(0);
+  let pool = filterMatchesByDay(todayRaw, 'today', todayBrtIso, tomorrowBrtIso);
+  let isTodaySlate = pool.length > 0;
+
+  if (pool.length < 3) {
+    const tomorrowRaw = await fetchFlashscoreFeedMatches(1);
+    const tomorrowScoped = filterMatchesByDay(
+      tomorrowRaw,
+      'tomorrow',
+      todayBrtIso,
+      tomorrowBrtIso
+    );
+    const seen = new Set(pool.map((m) => m.id));
+    for (const m of tomorrowScoped) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        pool.push(m);
+      }
+    }
+    if (todayRaw.length === 0) {
+      isTodaySlate = false;
+    }
+  }
+
+  if (pool.length === 0) return null;
+
+  const ordered = sortFlashscoreTipCandidates(pool).slice(0, 10);
+  const analyzed = await Promise.all(
+    ordered.map(async (match) => {
+      const stats = await fetchFlashscoreTeamHistoryAndLambdas(match);
+      const { snap, picks } = buildCandidatePicksForMatch(match, stats);
+      return { match, stats, snap, picks };
+    })
+  );
+
+  // Prefer matches backed by real Flashscore historical form first
+  analyzed.sort((a, b) => {
+    if (a.stats.isRealHistory !== b.stats.isRealHistory) {
+      return a.stats.isRealHistory ? -1 : 1;
+    }
+    if (a.match.tier !== b.match.tier) return a.match.tier - b.match.tier;
+    const aBest = Math.max(...a.picks.map((p) => p.probabilityPct));
+    const bBest = Math.max(...b.picks.map((p) => p.probabilityPct));
+    return bBest - aBest;
+  });
+
+  // Build multiMatchLegs (up to 5 distinct games, rotating categories for balance)
+  const targetCategories: SuperTipMarketCategory[] = ['result', 'goals', 'btts', 'goals', 'result'];
+  const multiMatchLegs: SuperCombinedLeg[] = [];
+  const usedIds = new Set<string>();
+
+  for (let i = 0; i < Math.min(5, analyzed.length); i++) {
+    const entry = analyzed[i];
+    if (usedIds.has(entry.match.id)) continue;
+    usedIds.add(entry.match.id);
+
+    const desiredCat = targetCategories[i % targetCategories.length];
+    const picked =
+      entry.picks.find((p) => p.category === desiredCat) ||
+      [...entry.picks].sort((a, b) => b.probabilityPct - a.probabilityPct)[0];
+
+    multiMatchLegs.push({
+      eventId: `fs_${entry.match.id}`,
+      leagueSlug: entry.match.leagueSlug,
+      competition: entry.match.competition,
+      dateLabel: formatFixtureDateLabel(entry.match, todayBrtIso, tomorrowBrtIso),
+      homeTeam: entry.match.homeTeam,
+      awayTeam: entry.match.awayTeam,
+      homeShortCode: entry.match.homeShortCode,
+      awayShortCode: entry.match.awayShortCode,
+      homeLogoUrl: entry.match.homeLogoUrl,
+      awayLogoUrl: entry.match.awayLogoUrl,
+      homeColor: entry.match.homeColor,
+      awayColor: entry.match.awayColor,
+      marketLabel: picked.marketLabel,
+      probabilityPct: picked.probabilityPct,
+      expectedGoalsHome: entry.stats.lambdaHome,
+      expectedGoalsAway: entry.stats.lambdaAway,
+      expectedCardsTotal: null,
+      expectedCornersTotal: null,
+      rationale: picked.rationale,
+      category: picked.category,
+      categoryLabel: picked.categoryLabel,
+      statHighlight: picked.statHighlight,
+      fairOdd: formatFairOdd(picked.probabilityPct),
+    });
+  }
+
+  const multiCombinedProb = multiMatchLegs.reduce(
+    (acc, leg) => acc * Math.max(0.05, Math.min(0.98, leg.probabilityPct / 100)),
+    1
+  );
+  const multiMatchCombinedPct = Number(
+    Math.max(1, Math.min(99, multiCombinedProb * 100)).toFixed(1)
+  );
+  const multiMatchAvgPct =
+    multiMatchLegs.length > 0
+      ? Number(
+          (
+            multiMatchLegs.reduce((acc, leg) => acc + leg.probabilityPct, 0) /
+            multiMatchLegs.length
+          ).toFixed(1)
+        )
+      : 0;
+  const multiMatchFairOdd = Number(
+    Math.max(1.05, Math.min(250, 1 / Math.max(0.004, multiCombinedProb))).toFixed(2)
+  );
+
+  // Build sameGameCombos (top 3 matches with 3 complementary picks: result, goals, btts)
+  const sameGameCombos: SuperSameGameCombo[] = analyzed.slice(0, 3).map((entry) => {
+    const picks: SuperCombinedLeg[] = entry.picks.slice(0, 3).map((picked) => ({
+      eventId: `fs_${entry.match.id}`,
+      leagueSlug: entry.match.leagueSlug,
+      competition: entry.match.competition,
+      dateLabel: formatFixtureDateLabel(entry.match, todayBrtIso, tomorrowBrtIso),
+      homeTeam: entry.match.homeTeam,
+      awayTeam: entry.match.awayTeam,
+      homeShortCode: entry.match.homeShortCode,
+      awayShortCode: entry.match.awayShortCode,
+      homeLogoUrl: entry.match.homeLogoUrl,
+      awayLogoUrl: entry.match.awayLogoUrl,
+      homeColor: entry.match.homeColor,
+      awayColor: entry.match.awayColor,
+      marketLabel: picked.marketLabel,
+      probabilityPct: picked.probabilityPct,
+      expectedGoalsHome: entry.stats.lambdaHome,
+      expectedGoalsAway: entry.stats.lambdaAway,
+      expectedCardsTotal: null,
+      expectedCornersTotal: null,
+      rationale: picked.rationale,
+      category: picked.category,
+      categoryLabel: picked.categoryLabel,
+      statHighlight: picked.statHighlight,
+      fairOdd: formatFairOdd(picked.probabilityPct),
+    }));
+
+    // Mild correlation adjustment for same-game multi picks
+    const rawCombined = picks.reduce(
+      (acc, p) => acc * Math.max(0.05, Math.min(0.98, p.probabilityPct / 100)),
+      1
+    );
+    const adjustedCombined = Math.max(0.02, Math.min(0.95, rawCombined * 1.04));
+    const combinedProbabilityPct = Number((adjustedCombined * 100).toFixed(1));
+    const avgLegProbabilityPct =
+      picks.length > 0
+        ? Number((picks.reduce((acc, p) => acc + p.probabilityPct, 0) / picks.length).toFixed(1))
+        : 0;
+    const fairOddEstimate = Number(Math.max(1.05, Math.min(120, 1 / adjustedCombined)).toFixed(2));
+
+    const summary = entry.stats.isRealHistory
+      ? `Combinada criada com histórico real do Flashscore.com.br (${entry.stats.homeSample}J mandante · ${entry.stats.awaySample}J visitante).`
+      : `Combinada projetada a partir da grade do Flashscore.com.br.`;
+
+    return {
+      eventId: `fs_${entry.match.id}`,
+      leagueSlug: entry.match.leagueSlug,
+      competition: entry.match.competition,
+      dateLabel: formatFixtureDateLabel(entry.match, todayBrtIso, tomorrowBrtIso),
+      homeTeam: entry.match.homeTeam,
+      awayTeam: entry.match.awayTeam,
+      homeShortCode: entry.match.homeShortCode,
+      awayShortCode: entry.match.awayShortCode,
+      homeLogoUrl: entry.match.homeLogoUrl,
+      awayLogoUrl: entry.match.awayLogoUrl,
+      homeColor: entry.match.homeColor,
+      awayColor: entry.match.awayColor,
+      expectedGoalsHome: entry.stats.lambdaHome,
+      expectedGoalsAway: entry.stats.lambdaAway,
+      expectedCardsTotal: null,
+      expectedCornersTotal: null,
+      homeWinPct: entry.snap.homeWinPct,
+      drawPct: entry.snap.drawPct,
+      awayWinPct: entry.snap.awayWinPct,
+      picks,
+      combinedProbabilityPct,
+      avgLegProbabilityPct,
+      fairOddEstimate,
+      summary,
+    };
+  });
+
+  if (multiMatchLegs.length === 0 && sameGameCombos.length === 0) {
+    return null;
+  }
+
+  return {
+    updatedAt: new Date().toISOString(),
+    scopeLabel: isTodaySlate
+      ? 'Jogos de hoje · Flashscore.com.br'
+      : 'Próximos jogos · Flashscore.com.br',
+    isTodaySlate,
+    multiMatchLegs,
+    multiMatchCombinedPct,
+    multiMatchAvgPct,
+    multiMatchFairOdd,
+    sameGameCombos,
+    sourceUrl: 'https://www.flashscore.com.br/',
   };
 }

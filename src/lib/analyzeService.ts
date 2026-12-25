@@ -46,6 +46,8 @@ import {
 import { parseBetSlipOcrText } from './betSlipTextParser.js';
 import { MULTIPLE_COMPETITION_SET } from './competitions.js';
 import {
+  buildMultipleTipViaFlashscore,
+  buildSuperCombinedTipViaFlashscore,
   fetchFlashscoreFeedMatches,
   fetchFlashscoreFixturesForScope,
   mergeFlashscoreIntoDailyMatches,
@@ -55,6 +57,7 @@ import {
 const FIXTURES_TTL_MS = 30 * 60 * 1000;
 const ANALYSIS_TTL_MS = 15 * 60 * 1000;
 const MULTIPLE_TTL_MS = 30 * 60 * 1000;
+const FALLBACK_MULTIPLE_TTL_MS = 10 * 60 * 1000;
 const DAILY_BETS_TTL_MS = 25 * 1000;
 const LIVE_SCORE_TTL_MS = 20 * 1000;
 
@@ -951,7 +954,14 @@ export async function getSerieAMultipleService(
     return cached.tip;
   }
 
-  const tip = await buildMultipleTipViaEspn(leagueKey, legCount, effectiveDayFilter);
+  let tip = await buildMultipleTipViaEspn(leagueKey, legCount, effectiveDayFilter);
+  let usedFlashscoreFallback = false;
+
+  if (!tip || tip.legs.length === 0) {
+    tip = await buildMultipleTipViaFlashscore(leagueKey, legCount, effectiveDayFilter);
+    usedFlashscoreFallback = Boolean(tip && tip.legs.length > 0);
+  }
+
   if (!tip || tip.legs.length === 0) {
     if (effectiveDayFilter === 'tomorrow') {
       throw new Error('NO_TOMORROW_MULTIPLE_MATCHES');
@@ -965,7 +975,7 @@ export async function getSerieAMultipleService(
 
   multipleCache.set(cacheKey, {
     tip,
-    expiresAt: Date.now() + MULTIPLE_TTL_MS,
+    expiresAt: Date.now() + (usedFlashscoreFallback ? FALLBACK_MULTIPLE_TTL_MS : MULTIPLE_TTL_MS),
   });
 
   return tip;
@@ -978,14 +988,36 @@ export async function getSuperCombinedTipService(
     return superCombinedCache.tip;
   }
 
-  const tip = await buildSuperCombinedTipViaEspn();
+  let tip = await buildSuperCombinedTipViaEspn();
+  let usedFlashscoreFallback = false;
+
+  const espnMissingToday =
+    !tip ||
+    !tip.isTodaySlate ||
+    (tip.multiMatchLegs.length === 0 && tip.sameGameCombos.length === 0);
+
+  if (espnMissingToday) {
+    const fsTip = await buildSuperCombinedTipViaFlashscore();
+    const fsHasGames = Boolean(
+      fsTip && (fsTip.multiMatchLegs.length > 0 || fsTip.sameGameCombos.length > 0)
+    );
+    const espnHasGames = Boolean(
+      tip && (tip.multiMatchLegs.length > 0 || tip.sameGameCombos.length > 0)
+    );
+
+    if (fsHasGames && (fsTip!.isTodaySlate || !espnHasGames)) {
+      tip = fsTip;
+      usedFlashscoreFallback = true;
+    }
+  }
+
   if (!tip || (tip.multiMatchLegs.length === 0 && tip.sameGameCombos.length === 0)) {
     throw new Error('NO_SUPER_COMBINED_MATCHES');
   }
 
   superCombinedCache = {
     tip,
-    expiresAt: Date.now() + MULTIPLE_TTL_MS,
+    expiresAt: Date.now() + (usedFlashscoreFallback ? FALLBACK_MULTIPLE_TTL_MS : MULTIPLE_TTL_MS),
   };
 
   return tip;
