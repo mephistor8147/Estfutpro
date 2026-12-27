@@ -419,6 +419,9 @@ export default function App() {
   const authUserRef = useRef(authUser);
   authUserRef.current = authUser;
   const migratedUidRef = useRef<string | null>(null);
+  const historyOwnerUidRef = useRef<string | null>(null);
+  const loadedAnalysesUidRef = useRef<string | null>(null);
+  const loadedMultiplesUidRef = useRef<string | null>(null);
   const skipCloudPrefWriteRef = useRef(false);
   const modulesDetailsRef = useRef<HTMLDivElement | null>(null);
   const hasUserChangedMultipleCountRef = useRef(false);
@@ -500,9 +503,14 @@ export default function App() {
         setAuthError(
           'Sua conta Google precisa estar com e-mail verificado para sincronizar com o banco de dados.'
         );
+      } else {
+        setAuthError(null);
       }
       if (!user || !user.emailVerified) {
         migratedUidRef.current = null;
+        historyOwnerUidRef.current = null;
+        loadedAnalysesUidRef.current = null;
+        loadedMultiplesUidRef.current = null;
         historyRef.current = [];
         multipleHistoryRef.current = [];
         setHistory([]);
@@ -510,6 +518,9 @@ export default function App() {
         setLiveScoresUpdatedAt(null);
         setMultipleCheckMessage(null);
       } else if (prevUid !== user.uid) {
+        historyOwnerUidRef.current = user.uid;
+        loadedAnalysesUidRef.current = null;
+        loadedMultiplesUidRef.current = null;
         try {
           const cachedHistoryRaw = localStorage.getItem(
             `${STORAGE_HISTORY_KEY}_${user.uid}`
@@ -597,10 +608,14 @@ export default function App() {
     const initCloudSync = async () => {
       try {
         await upsertUserProfile(authUser);
-        await upsertUserAccountRecord(authUser, {
-          analysesCount: historyRef.current.length,
-          multiplesCount: multipleHistoryRef.current.length,
-        });
+        await upsertUserAccountRecord(
+          authUser,
+          {
+            analysesCount: historyRef.current.length,
+            multiplesCount: multipleHistoryRef.current.length,
+          },
+          { preserveExistingCounts: true }
+        );
         await ensureBootstrappedAdminGrant(authUser);
         if (migratedUidRef.current !== uid) {
           migratedUidRef.current = uid;
@@ -610,7 +625,7 @@ export default function App() {
           });
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && authUserRef.current?.uid === uid) {
           setFirestoreError(
             err instanceof Error ? err : new Error(String(err))
           );
@@ -621,6 +636,7 @@ export default function App() {
     void initCloudSync();
 
     const unsubAccount = subscribeCurrentUserAccount(uid, (acc) => {
+      if (cancelled || authUserRef.current?.uid !== uid) return;
       setUserAccount(acc);
       if (
         acc?.role === 'admin' ||
@@ -633,33 +649,47 @@ export default function App() {
     const unsubPrefs = subscribeUserPreferences(
       uid,
       (prefs) => {
-        if (!prefs) return;
+        if (cancelled || authUserRef.current?.uid !== uid || !prefs) return;
         skipCloudPrefWriteRef.current = true;
         setSettings(prefs.settings);
         setTheme(prefs.theme);
       },
       (err) => {
-        if (!cancelled) setFirestoreError(err);
+        if (!cancelled && authUserRef.current?.uid === uid) {
+          setFirestoreError(err);
+        }
       }
     );
 
     const unsubAnalyses = subscribeUserAnalyses(
       uid,
       (items) => {
+        if (cancelled || authUserRef.current?.uid !== uid) return;
+        loadedAnalysesUidRef.current = uid;
+        historyOwnerUidRef.current = uid;
+        historyRef.current = items;
         setHistory(items);
       },
       (err) => {
-        if (!cancelled) setFirestoreError(err);
+        if (!cancelled && authUserRef.current?.uid === uid) {
+          setFirestoreError(err);
+        }
       }
     );
 
     const unsubMultiples = subscribeUserMultiples(
       uid,
       (items) => {
+        if (cancelled || authUserRef.current?.uid !== uid) return;
+        loadedMultiplesUidRef.current = uid;
+        historyOwnerUidRef.current = uid;
+        multipleHistoryRef.current = items;
         setMultipleHistory(items);
       },
       (err) => {
-        if (!cancelled) setFirestoreError(err);
+        if (!cancelled && authUserRef.current?.uid === uid) {
+          setFirestoreError(err);
+        }
       }
     );
 
@@ -674,7 +704,15 @@ export default function App() {
 
   useEffect(() => {
     if (!isAuthReady || !authUser || !authUser.emailVerified) return;
+    const uid = authUser.uid;
+    if (
+      loadedAnalysesUidRef.current !== uid ||
+      loadedMultiplesUidRef.current !== uid
+    ) {
+      return;
+    }
     const timer = window.setTimeout(() => {
+      if (authUserRef.current?.uid !== uid) return;
       void upsertUserAccountRecord(authUser, {
         analysesCount: history.length,
         multiplesCount: multipleHistory.length,
@@ -698,11 +736,15 @@ export default function App() {
   }, []);
 
   const handleSignOut = useCallback(async () => {
+    const signingOutUid = authUserRef.current?.uid ?? null;
     setAuthError(null);
     setIsSigningOut(true);
     try {
       await signOutFirebase();
       migratedUidRef.current = null;
+      historyOwnerUidRef.current = null;
+      loadedAnalysesUidRef.current = null;
+      loadedMultiplesUidRef.current = null;
       historyRef.current = [];
       multipleHistoryRef.current = [];
       setIsAdmin(false);
@@ -715,6 +757,12 @@ export default function App() {
       try {
         localStorage.removeItem(STORAGE_HISTORY_KEY);
         localStorage.removeItem(STORAGE_MULTIPLE_HISTORY_KEY);
+        if (signingOutUid) {
+          localStorage.removeItem(`${STORAGE_HISTORY_KEY}_${signingOutUid}`);
+          localStorage.removeItem(
+            `${STORAGE_MULTIPLE_HISTORY_KEY}_${signingOutUid}`
+          );
+        }
       } catch {
         // Ignore storage errors
       }
@@ -839,7 +887,14 @@ export default function App() {
   }, [isAuthReady, authUser, settings, theme]);
 
   useEffect(() => {
-    if (!isAuthReady || !authUser || !authUser.emailVerified) return;
+    if (
+      !isAuthReady ||
+      !authUser ||
+      !authUser.emailVerified ||
+      historyOwnerUidRef.current !== authUser.uid
+    ) {
+      return;
+    }
     try {
       localStorage.setItem(
         `${STORAGE_HISTORY_KEY}_${authUser.uid}`,
@@ -851,7 +906,14 @@ export default function App() {
   }, [isAuthReady, authUser, history]);
 
   useEffect(() => {
-    if (!isAuthReady || !authUser || !authUser.emailVerified) return;
+    if (
+      !isAuthReady ||
+      !authUser ||
+      !authUser.emailVerified ||
+      historyOwnerUidRef.current !== authUser.uid
+    ) {
+      return;
+    }
     try {
       localStorage.setItem(
         `${STORAGE_MULTIPLE_HISTORY_KEY}_${authUser.uid}`,
@@ -1458,6 +1520,8 @@ export default function App() {
   const handleRecordScore = (id: string, homeGoals: number, awayGoals: number) => {
     const user = requireVerifiedUserForHistory();
     if (!user) return;
+    const existing = historyRef.current.find((h) => h.id === id);
+    if (!existing || existing.actualScore) return;
     const nextActualScore = {
       homeGoals,
       awayGoals,
@@ -1465,7 +1529,7 @@ export default function App() {
     };
     setHistory((prev) =>
       prev.map((item) =>
-        item.id === id
+        item.id === id && !item.actualScore
           ? {
               ...item,
               actualScore: nextActualScore,
@@ -1585,7 +1649,9 @@ export default function App() {
       potentialReturn: payload.potentialReturn,
       status: 'pending',
     };
-    setMultipleHistory((prev) => [item, ...prev]);
+    const next = [item, ...multipleHistoryRef.current];
+    multipleHistoryRef.current = next;
+    setMultipleHistory(next);
     void createUserMultiple(user.uid, item).catch((err) =>
       setFirestoreError(err instanceof Error ? err : new Error(String(err)))
     );
@@ -1633,7 +1699,9 @@ export default function App() {
       source: 'tip',
       notes: `Dicas quentes · Múltipla + Combinada (${payload.combos.length} jogos · ${payload.picksPerMatch} mercados/jogo · Poisson)`,
     };
-    setMultipleHistory((prev) => [item, ...prev]);
+    const next = [item, ...multipleHistoryRef.current];
+    multipleHistoryRef.current = next;
+    setMultipleHistory(next);
     void createUserMultiple(user.uid, item).catch((err) =>
       setFirestoreError(err instanceof Error ? err : new Error(String(err)))
     );
@@ -1670,7 +1738,9 @@ export default function App() {
             ? 'Super Dica Combinada (mesmo jogo · modelo Poisson + ESPN)'
             : 'Super Dica Combinada multi-mercados (melhor margem de acerto)',
     };
-    setMultipleHistory((prev) => [item, ...prev]);
+    const next = [item, ...multipleHistoryRef.current];
+    multipleHistoryRef.current = next;
+    setMultipleHistory(next);
     void createUserMultiple(user.uid, item).catch((err) =>
       setFirestoreError(err instanceof Error ? err : new Error(String(err)))
     );
@@ -1735,7 +1805,9 @@ export default function App() {
       source: 'tip',
       notes: payload.notes,
     };
-    setMultipleHistory((prev) => [item, ...prev]);
+    const next = [item, ...multipleHistoryRef.current];
+    multipleHistoryRef.current = next;
+    setMultipleHistory(next);
     void createUserMultiple(user.uid, item).catch((err) =>
       setFirestoreError(err instanceof Error ? err : new Error(String(err)))
     );
@@ -1763,28 +1835,27 @@ export default function App() {
     const user = requireVerifiedUserForHistory();
     if (!user) return;
     const current = multipleHistoryRef.current.find((m) => m.id === itemId);
-    if (current?.status === 'cashed_out') return;
+    if (!current || current.status !== 'pending') return;
     let nextSyncPayload: {
-      legs: typeof current extends undefined ? never : NonNullable<typeof current>['legs'];
+      legs: typeof current['legs'];
       status: MultipleTipStatus;
       resolvedAt?: string;
     } | null = null;
 
-    if (current) {
-      const nextLegs = current.legs.map((leg, idx) =>
-        idx === legIndex ? { ...leg, status } : leg
-      );
-      const nextStatus = deriveTipStatus(nextLegs);
-      nextSyncPayload = {
-        legs: nextLegs,
-        status: nextStatus,
-        resolvedAt: nextStatus === 'pending' ? undefined : new Date().toISOString(),
-      };
-    }
+    const nextLegsForSync = current.legs.map((leg, idx) =>
+      idx === legIndex ? { ...leg, status } : leg
+    );
+    const nextStatusForSync = deriveTipStatus(nextLegsForSync);
+    nextSyncPayload = {
+      legs: nextLegsForSync,
+      status: nextStatusForSync,
+      resolvedAt:
+        nextStatusForSync === 'pending' ? undefined : new Date().toISOString(),
+    };
 
     setMultipleHistory((prev) =>
       prev.map((item) => {
-        if (item.id !== itemId || item.status === 'cashed_out') return item;
+        if (item.id !== itemId || item.status !== 'pending') return item;
         const nextLegs = item.legs.map((leg, idx) =>
           idx === legIndex ? { ...leg, status } : leg
         );
@@ -1809,38 +1880,36 @@ export default function App() {
     const user = requireVerifiedUserForHistory();
     if (!user) return;
     const current = multipleHistoryRef.current.find((m) => m.id === itemId);
-    if (current?.status === 'cashed_out') return;
+    if (!current || current.status !== 'pending') return;
     let nextSyncPayload: {
-      legs: NonNullable<typeof current>['legs'];
+      legs: typeof current['legs'];
       status: MultipleTipStatus;
       resolvedAt?: string;
     } | null = null;
 
-    if (current) {
-      const nextLegs =
-        status === 'won'
-          ? current.legs.map((leg) => ({ ...leg, status: 'won' as MultipleLegStatus }))
-          : status === 'cancelled'
+    const nextLegsForSync =
+      status === 'won'
+        ? current.legs.map((leg) => ({ ...leg, status: 'won' as MultipleLegStatus }))
+        : status === 'cancelled'
+          ? current.legs.map((leg) => ({
+              ...leg,
+              status: 'cancelled' as MultipleLegStatus,
+            }))
+          : status === 'pending'
             ? current.legs.map((leg) => ({
                 ...leg,
-                status: 'cancelled' as MultipleLegStatus,
+                status: 'pending' as MultipleLegStatus,
               }))
-            : status === 'pending'
-              ? current.legs.map((leg) => ({
-                  ...leg,
-                  status: 'pending' as MultipleLegStatus,
-                }))
-              : current.legs;
-      nextSyncPayload = {
-        legs: nextLegs,
-        status,
-        resolvedAt: status === 'pending' ? undefined : new Date().toISOString(),
-      };
-    }
+            : current.legs;
+    nextSyncPayload = {
+      legs: nextLegsForSync,
+      status,
+      resolvedAt: status === 'pending' ? undefined : new Date().toISOString(),
+    };
 
     setMultipleHistory((prev) =>
       prev.map((item) => {
-        if (item.id !== itemId || item.status === 'cashed_out') return item;
+        if (item.id !== itemId || item.status !== 'pending') return item;
         const nextLegs =
           status === 'won'
             ? item.legs.map((leg) => ({ ...leg, status: 'won' as MultipleLegStatus }))
@@ -1890,6 +1959,7 @@ export default function App() {
       if (!activeUser || !activeUser.emailVerified) {
         return;
       }
+      const activeUid = activeUser.uid;
       const forceRefresh = Boolean(options?.forceRefresh);
       const allowWebFallback = Boolean(options?.allowWebFallback);
       const silent = Boolean(options?.silent);
@@ -1898,6 +1968,13 @@ export default function App() {
 
       for (const item of multipleHistoryRef.current) {
         if (item.status === 'cashed_out') continue;
+        const hasOpenLeg = item.legs.some(
+          (l) =>
+            l.status === 'pending' ||
+            l.liveScore?.state === 'in' ||
+            (l.liveScore?.state !== 'post' && l.liveScore?.state !== 'cancelled')
+        );
+        if (item.status !== 'pending' && !hasOpenLeg) continue;
         item.legs.forEach((leg, legIdx) => {
           const isPostDone =
             (leg.liveScore?.state === 'post' &&
@@ -1927,10 +2004,11 @@ export default function App() {
       }
 
       for (const item of historyRef.current) {
+        if (item.actualScore !== undefined) continue;
         const isPostDone =
-          (item.liveScore?.state === 'post' && item.actualScore !== undefined) ||
+          item.liveScore?.state === 'post' ||
           item.liveScore?.state === 'cancelled';
-        if (!forceRefresh && isPostDone) return;
+        if (!forceRefresh && isPostDone) continue;
         const priority =
           item.liveScore?.state === 'in'
             ? 0
@@ -1986,6 +2064,12 @@ export default function App() {
         const results: LiveScoreMatchResult[] = Array.isArray(json.results)
           ? json.results
           : [];
+        if (
+          authUserRef.current?.uid !== activeUid ||
+          !authUserRef.current?.emailVerified
+        ) {
+          return;
+        }
         const byKey = new Map(results.map((r) => [r.key, r]));
 
         let liveCount = 0;
@@ -2079,7 +2163,8 @@ export default function App() {
             });
 
             if (!changed || item.status === 'cashed_out') return item;
-            const nextStatus = deriveTipStatus(nextLegs);
+            const nextStatus =
+              item.status === 'pending' ? deriveTipStatus(nextLegs) : item.status;
             if (
               item.status === 'pending' &&
               (nextStatus === 'won' ||
@@ -2122,7 +2207,9 @@ export default function App() {
         setHistory((prev) =>
           prev.map((item) => {
             const match = byKey.get(`ana:${item.id}`);
-            if (!match || !match.found) return item;
+            if (!match || !match.found || item.actualScore !== undefined) {
+              return item;
+            }
 
             const hasNumericScore =
               typeof match.homeGoals === 'number' &&
@@ -2181,23 +2268,23 @@ export default function App() {
         }
 
         const user = authUserRef.current;
-        if (user && user.emailVerified) {
+        if (user && user.emailVerified && user.uid === activeUid) {
           for (const m of updatedMultiplesToSync) {
             void updateUserMultipleSlip(user.uid, m.id, {
               legs: m.legs,
               status: m.status,
               resolvedAt: m.resolvedAt,
-            }).catch((err) =>
-              setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-            );
+            }).catch((err) => {
+              console.warn('Falha ao sincronizar atualização do bilhete:', m.id, err);
+            });
           }
           for (const a of updatedAnalysesToSync) {
             void updateUserAnalysisScore(user.uid, a.id, {
               liveScore: a.liveScore,
               actualScore: a.actualScore,
-            }).catch((err) =>
-              setFirestoreError(err instanceof Error ? err : new Error(String(err)))
-            );
+            }).catch((err) => {
+              console.warn('Falha ao sincronizar placar da análise:', a.id, err);
+            });
           }
         }
 
@@ -2259,6 +2346,12 @@ export default function App() {
   // Auto-load live scores when entering Histórico (logged in) + poll every 45s while visible & active
   useEffect(() => {
     if (activeTab !== 'history' || !authUser || !authUser.emailVerified) return;
+    if (
+      loadedMultiplesUidRef.current !== authUser.uid ||
+      loadedAnalysesUidRef.current !== authUser.uid
+    ) {
+      return;
+    }
     if (historyRef.current.length === 0 && multipleHistoryRef.current.length === 0) {
       return;
     }
@@ -2421,7 +2514,9 @@ export default function App() {
         source: 'tip',
       };
 
-      setMultipleHistory((prev) => [item, ...prev]);
+      const next = [item, ...multipleHistoryRef.current];
+      multipleHistoryRef.current = next;
+      setMultipleHistory(next);
       void createUserMultiple(user.uid, item).catch((err) =>
         setFirestoreError(err instanceof Error ? err : new Error(String(err)))
       );
@@ -3413,6 +3508,7 @@ export default function App() {
         {/* TAB 5: HISTÓRICO */}
         {activeTab === 'history' && (
           <HistoryView
+            key={authUser?.uid || 'anon'}
             history={history}
             multipleHistory={multipleHistory}
             dailyBetsMatches={dailyBets?.matches}

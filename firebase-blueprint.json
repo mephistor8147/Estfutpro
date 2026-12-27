@@ -493,19 +493,19 @@
   "firestore": {
     "/users/{userId}/private/{profileDocId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Perfil privado com PII isolado por usuário."
+      "description": "Perfil privado com PII isolado por usuário ativo (documento fixo 'profile', sem list)."
     },
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/UserPreferences" },
-      "description": "Configurações e calibração do modelo estatístico por usuário."
+      "description": "Configurações e calibração do modelo estatístico por usuário ativo (documento fixo 'preferences', sem list)."
     },
     "/users/{userId}/analyses/{analysisId}": {
       "schema": { "$ref": "#/entities/PredictionAnalysis" },
-      "description": "Histórico de análises 1X2 salvas pelo usuário."
+      "description": "Histórico estritamente privado de análises 1X2 salvas pelo usuário ativo (actualScore imutável após gravação)."
     },
     "/users/{userId}/multiples/{multipleId}": {
       "schema": { "$ref": "#/entities/MultipleSlip" },
-      "description": "Histórico de múltiplas, super dicas combinadas e bilhetes importados por usuário."
+      "description": "Histórico estritamente privado de múltiplas, super dicas combinadas e bilhetes importados por usuário ativo (status terminal imutável após liquidação)."
     },
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/AppGlobalConfig" },

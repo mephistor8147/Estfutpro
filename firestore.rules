@@ -16,6 +16,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function matchesAuthEmail(email) {
+      return ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && email is string
+        && email.lower() == request.auth.token.email.lower();
+    }
+
     function isBootstrappedAdminEmailValue(email) {
       return email is string
         && (email == 'l2xbrasil@gmail.com'
@@ -29,16 +36,35 @@ service cloud.firestore {
         && isBootstrappedAdminEmailValue(request.auth.token.email);
     }
 
+    function isNotBlocked(userId) {
+      return !exists(/databases/$(database)/documents/userAccounts/$(userId))
+        || get(/databases/$(database)/documents/userAccounts/$(userId)).data.status == 'active';
+    }
+
     function isAdmin() {
-      return isBootstrappedAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      return isBootstrappedAdmin()
+        || (isVerifiedUser()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          && isNotBlocked(request.auth.uid));
     }
 
     function isOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isActiveOwner(userId) {
+      return isOwner(userId) && isNotBlocked(userId);
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidIsoDate(val) {
+      return val is string
+        && val.size() >= 20
+        && val.size() <= 64
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$');
     }
 
     function incoming() {
@@ -49,6 +75,83 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Nested map validators
+    function isValidTeamIdentity(team) {
+      return team is map
+        && team.keys().hasAll(['name', 'shortCode', 'primaryColor', 'secondaryColor'])
+        && team.keys().hasOnly(['name', 'shortCode', 'primaryColor', 'secondaryColor', 'logoUrl'])
+        && team.name is string && team.name.size() >= 1 && team.name.size() <= 120
+        && team.shortCode is string && team.shortCode.size() >= 1 && team.shortCode.size() <= 16
+        && team.primaryColor is string && team.primaryColor.size() >= 1 && team.primaryColor.size() <= 32
+        && team.secondaryColor is string && team.secondaryColor.size() >= 1 && team.secondaryColor.size() <= 32
+        && (!('logoUrl' in team) || (team.logoUrl is string && team.logoUrl.size() <= 512));
+    }
+
+    function isValidLiveScore(ls) {
+      return ls is map
+        && ls.keys().hasAll(['homeGoals', 'awayGoals', 'state', 'statusDetail', 'updatedAt'])
+        && ls.keys().hasOnly(['homeGoals', 'awayGoals', 'state', 'clock', 'statusDetail', 'updatedAt', 'sourceLabel', 'eventId', 'leagueSlug'])
+        && ls.homeGoals is number && ls.homeGoals >= 0 && ls.homeGoals <= 30
+        && ls.awayGoals is number && ls.awayGoals >= 0 && ls.awayGoals <= 30
+        && ls.state is string && ls.state.size() <= 20 && ls.state in ['pre', 'in', 'post', 'cancelled']
+        && (!('clock' in ls) || (ls.clock is string && ls.clock.size() <= 32))
+        && ls.statusDetail is string && ls.statusDetail.size() <= 120
+        && isValidIsoDate(ls.updatedAt)
+        && (!('sourceLabel' in ls) || (ls.sourceLabel is string && ls.sourceLabel.size() <= 80))
+        && (!('eventId' in ls) || (ls.eventId is string && ls.eventId.size() <= 128))
+        && (!('leagueSlug' in ls) || (ls.leagueSlug is string && ls.leagueSlug.size() <= 80));
+    }
+
+    function isValidAnalysisActualScore(actual) {
+      return actual is map
+        && actual.keys().hasAll(['homeGoals', 'awayGoals', 'recordedAt'])
+        && actual.keys().hasOnly(['homeGoals', 'awayGoals', 'recordedAt'])
+        && actual.homeGoals is number && actual.homeGoals >= 0 && actual.homeGoals <= 30
+        && actual.awayGoals is number && actual.awayGoals >= 0 && actual.awayGoals <= 30
+        && isValidIsoDate(actual.recordedAt);
+    }
+
+    function isValidSnapshot(snap) {
+      return snap is map
+        && snap.keys().hasAll(['id', 'updatedAt', 'data', 'sources'])
+        && snap.keys().hasOnly(['id', 'updatedAt', 'data', 'sources'])
+        && snap.id is string && snap.id.size() >= 1 && snap.id.size() <= 128
+        && isValidIsoDate(snap.updatedAt)
+        && snap.data is map
+        && snap.sources is list && snap.sources.size() <= 12;
+    }
+
+    function isValidMultipleLegSample(leg) {
+      return leg is map
+        && leg.keys().hasAll([
+          'homeTeam',
+          'awayTeam',
+          'homeShortCode',
+          'awayShortCode',
+          'dateLabel',
+          'marketLabel',
+          'odd',
+          'probabilityPct',
+          'expectedGoalsHome',
+          'expectedGoalsAway',
+          'status'
+        ])
+        && leg.homeTeam is string && leg.homeTeam.size() >= 1 && leg.homeTeam.size() <= 100
+        && leg.awayTeam is string && leg.awayTeam.size() >= 1 && leg.awayTeam.size() <= 100
+        && leg.homeShortCode is string && leg.homeShortCode.size() >= 1 && leg.homeShortCode.size() <= 12
+        && leg.awayShortCode is string && leg.awayShortCode.size() >= 1 && leg.awayShortCode.size() <= 12
+        && leg.dateLabel is string && leg.dateLabel.size() >= 1 && leg.dateLabel.size() <= 80
+        && leg.marketLabel is string && leg.marketLabel.size() >= 1 && leg.marketLabel.size() <= 140
+        && (!('competition' in leg) || (leg.competition is string && leg.competition.size() <= 120))
+        && (!('rationale' in leg) || (leg.rationale is string && leg.rationale.size() <= 400))
+        && leg.odd is number && leg.odd >= 1 && leg.odd <= 10000
+        && leg.probabilityPct is number && leg.probabilityPct >= 0 && leg.probabilityPct <= 100
+        && leg.expectedGoalsHome is number && leg.expectedGoalsHome >= 0 && leg.expectedGoalsHome <= 15
+        && leg.expectedGoalsAway is number && leg.expectedGoalsAway >= 0 && leg.expectedGoalsAway <= 15
+        && leg.status is string && leg.status.size() <= 20 && leg.status in ['pending', 'won', 'lost', 'cancelled']
+        && (!('liveScore' in leg) || isValidLiveScore(leg.liveScore));
+    }
+
     // Entity validators
     function isValidProfile(data, userId) {
       return data.keys().hasAll(['ownerId', 'email', 'createdAt', 'updatedAt'])
@@ -57,10 +160,43 @@ service cloud.firestore {
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && matchesAuthEmail(data.email)
         && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidActiveModules(am) {
+      return am is map
+        && am.keys().hasAll([
+          'lastFive',
+          'headToHead',
+          'standings',
+          'poisson',
+          'goalsAndBtts',
+          'corners',
+          'cards',
+          'contextFactors'
+        ])
+        && am.keys().hasOnly([
+          'lastFive',
+          'headToHead',
+          'standings',
+          'poisson',
+          'goalsAndBtts',
+          'corners',
+          'cards',
+          'contextFactors'
+        ])
+        && am.lastFive is bool
+        && am.headToHead is bool
+        && am.standings is bool
+        && am.poisson is bool
+        && am.goalsAndBtts is bool
+        && am.corners is bool
+        && am.cards is bool
+        && am.contextFactors is bool;
     }
 
     function isValidSearchPreferences(sp) {
@@ -70,7 +206,8 @@ service cloud.firestore {
         && sp.window is string && sp.window.size() <= 20 && sp.window in ['today', '48h', 'week']
         && sp.includeLiveMatches is bool
         && sp.sortBy is string && sp.sortBy.size() <= 24 && sp.sortBy in ['time', 'league', 'odds_balance']
-        && sp.favoriteLeagues is list && sp.favoriteLeagues.size() <= 12;
+        && sp.favoriteLeagues is list && sp.favoriteLeagues.size() <= 12
+        && (sp.favoriteLeagues.size() == 0 || (sp.favoriteLeagues[0] is string && sp.favoriteLeagues[0].size() <= 64));
     }
 
     function isValidNotificationPreferences(np) {
@@ -133,29 +270,9 @@ service cloud.firestore {
         && data.theme is string && data.theme.size() <= 10 && data.theme in ['light', 'dark']
         && data.championshipScope is string && data.championshipScope.size() <= 20 && data.championshipScope in ['brasil', 'principais', 'todos']
         && data.updateMode is string && data.updateMode.size() <= 20 && data.updateMode in ['auto', 'manual']
-        && data.activeModules is map
-        && data.activeModules.keys().hasAll([
-          'lastFive',
-          'headToHead',
-          'standings',
-          'poisson',
-          'goalsAndBtts',
-          'corners',
-          'cards',
-          'contextFactors'
-        ])
-        && data.activeModules.keys().hasOnly([
-          'lastFive',
-          'headToHead',
-          'standings',
-          'poisson',
-          'goalsAndBtts',
-          'corners',
-          'cards',
-          'contextFactors'
-        ])
-        && data.recentFormWeight is number && data.recentFormWeight >= 0.10 && data.recentFormWeight <= 0.65
-        && data.homeAdvantageMultiplier is number && data.homeAdvantageMultiplier >= 0.90 && data.homeAdvantageMultiplier <= 1.40
+        && isValidActiveModules(data.activeModules)
+        && data.recentFormWeight is number && data.recentFormWeight >= 0.15 && data.recentFormWeight <= 0.55
+        && data.homeAdvantageMultiplier is number && data.homeAdvantageMultiplier >= 1.00 && data.homeAdvantageMultiplier <= 1.25
         && (!('searchPreferences' in data) || isValidSearchPreferences(data.searchPreferences))
         && (!('notifications' in data) || isValidNotificationPreferences(data.notifications))
         && data.createdAt is timestamp
@@ -210,8 +327,8 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.id == analysisId
         && data.competition is string && data.competition.size() >= 1 && data.competition.size() <= 140
-        && data.homeTeam is map
-        && data.awayTeam is map
+        && isValidTeamIdentity(data.homeTeam)
+        && isValidTeamIdentity(data.awayTeam)
         && data.predictedHomePct is number && data.predictedHomePct >= 0 && data.predictedHomePct <= 100
         && data.predictedDrawPct is number && data.predictedDrawPct >= 0 && data.predictedDrawPct <= 100
         && data.predictedAwayPct is number && data.predictedAwayPct >= 0 && data.predictedAwayPct <= 100
@@ -220,11 +337,11 @@ service cloud.firestore {
         && data.mostLikelyScore is string && data.mostLikelyScore.size() >= 1 && data.mostLikelyScore.size() <= 24
         && data.over25Pct is number && data.over25Pct >= 0 && data.over25Pct <= 100
         && data.bttsPct is number && data.bttsPct >= 0 && data.bttsPct <= 100
-        && (!('liveScore' in data) || data.liveScore is map)
-        && (!('actualScore' in data) || data.actualScore is map)
-        && (!('snapshot' in data) || data.snapshot is map)
-        && data.savedAtIso is string && data.savedAtIso.size() >= 1 && data.savedAtIso.size() <= 64
-        && data.updatedAtIso is string && data.updatedAtIso.size() >= 1 && data.updatedAtIso.size() <= 64
+        && (!('liveScore' in data) || isValidLiveScore(data.liveScore))
+        && (!('actualScore' in data) || isValidAnalysisActualScore(data.actualScore))
+        && (!('snapshot' in data) || isValidSnapshot(data.snapshot))
+        && isValidIsoDate(data.savedAtIso)
+        && isValidIsoDate(data.updatedAtIso)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -280,7 +397,7 @@ service cloud.firestore {
         && data.competition is string && data.competition.size() >= 1 && data.competition.size() <= 180
         && data.leagueSlug is string && data.leagueSlug.size() >= 1 && data.leagueSlug.size() <= 80
         && data.dayFilter is string && data.dayFilter.size() <= 20 && data.dayFilter in ['all', 'today', 'tomorrow']
-        && data.legs is list && data.legs.size() >= 1 && data.legs.size() <= 20 && data.legs[0] is map
+        && data.legs is list && data.legs.size() >= 1 && data.legs.size() <= 20 && isValidMultipleLegSample(data.legs[0])
         && data.combinedProbabilityPct is number && data.combinedProbabilityPct >= 0 && data.combinedProbabilityPct <= 100
         && data.totalOdd is number && data.totalOdd >= 1 && data.totalOdd <= 100000
         && data.stake is number && data.stake >= 0 && data.stake <= 10000000
@@ -288,13 +405,13 @@ service cloud.firestore {
         && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'won', 'lost', 'cashed_out', 'cancelled']
         && (!('betType' in data) || (data.betType is string && data.betType.size() <= 20 && data.betType in ['single', 'multiple', 'sgp']))
         && (!('cashedOutAmount' in data) || (data.cashedOutAmount is number && data.cashedOutAmount >= 0 && data.cashedOutAmount <= 100000000))
-        && (!('cashedOutAt' in data) || (data.cashedOutAt is string && data.cashedOutAt.size() >= 1 && data.cashedOutAt.size() <= 64))
-        && (data.status != 'cashed_out' || (('cashedOutAmount' in data) && data.cashedOutAmount is number && data.cashedOutAmount >= 0 && data.cashedOutAmount <= 100000000 && ('cashedOutAt' in data) && data.cashedOutAt is string && data.cashedOutAt.size() >= 1 && data.cashedOutAt.size() <= 64))
+        && (!('cashedOutAt' in data) || isValidIsoDate(data.cashedOutAt))
+        && (data.status != 'cashed_out' || (('cashedOutAmount' in data) && data.cashedOutAmount is number && data.cashedOutAmount >= 0 && data.cashedOutAmount <= 100000000 && ('cashedOutAt' in data) && isValidIsoDate(data.cashedOutAt)))
         && (!('source' in data) || (data.source is string && data.source.size() <= 20 && data.source in ['tip', 'image']))
         && (!('bookmaker' in data) || (data.bookmaker is string && data.bookmaker.size() <= 100))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
-        && (!('resolvedAt' in data) || (data.resolvedAt is string && data.resolvedAt.size() <= 64))
-        && data.savedAtIso is string && data.savedAtIso.size() >= 1 && data.savedAtIso.size() <= 64
+        && (!('resolvedAt' in data) || isValidIsoDate(data.resolvedAt))
+        && isValidIsoDate(data.savedAtIso)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -342,6 +459,7 @@ service cloud.firestore {
         && isValidId(data.updatedByUid)
         && data.updatedByUid == request.auth.uid
         && data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 254
+        && matchesAuthEmail(data.updatedByEmail)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -398,44 +516,41 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // 1. Private User Profile (PII isolated)
+    // 1. Private User Profile (PII isolated, single fixed doc, no list)
     match /users/{userId}/private/{profileDocId} {
-      allow get: if isValidId(userId) && isValidId(profileDocId) && profileDocId == 'profile' && isOwner(userId);
-      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidId(profileDocId) && profileDocId == 'profile' && isActiveOwner(userId);
       allow create: if isValidId(userId)
         && isValidId(profileDocId)
         && profileDocId == 'profile'
-        && isOwner(userId)
         && isValidProfile(incoming(), userId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isActiveOwner(userId);
       allow update: if isValidId(userId)
         && isValidId(profileDocId)
         && profileDocId == 'profile'
-        && isOwner(userId)
         && isValidProfile(incoming(), userId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
-      allow delete: if isValidId(userId) && isValidId(profileDocId) && profileDocId == 'profile' && isOwner(userId);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt'])
+        && isActiveOwner(userId);
+      allow delete: if isValidId(userId) && isValidId(profileDocId) && profileDocId == 'profile' && isActiveOwner(userId);
     }
 
-    // 2. User Settings & Calibration Preferences
+    // 2. User Settings & Calibration Preferences (single fixed doc, no list)
     match /users/{userId}/settings/{settingId} {
-      allow get: if isValidId(userId) && isValidId(settingId) && settingId == 'preferences' && isOwner(userId);
-      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidId(settingId) && settingId == 'preferences' && isActiveOwner(userId);
       allow create: if isValidId(userId)
         && isValidId(settingId)
         && settingId == 'preferences'
-        && isOwner(userId)
         && isValidUserPreferences(incoming(), userId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isActiveOwner(userId);
       allow update: if isValidId(userId)
         && isValidId(settingId)
         && settingId == 'preferences'
-        && isOwner(userId)
         && isValidUserPreferences(incoming(), userId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
@@ -450,45 +565,46 @@ service cloud.firestore {
           'searchPreferences',
           'notifications',
           'updatedAt'
-        ]);
-      allow delete: if isValidId(userId) && isValidId(settingId) && settingId == 'preferences' && isOwner(userId);
+        ])
+        && isActiveOwner(userId);
+      allow delete: if isValidId(userId) && isValidId(settingId) && settingId == 'preferences' && isActiveOwner(userId);
     }
 
-    // 3. Saved 1X2 Analyses
+    // 3. Saved 1X2 Analyses (Strictly private per active owner; terminal actualScore lock)
     match /users/{userId}/analyses/{analysisId} {
-      allow get: if isValidId(userId) && isValidId(analysisId) && (isOwner(userId) || isAdmin());
-      allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || isAdmin();
+      allow get: if isValidId(userId) && isValidId(analysisId) && isActiveOwner(userId);
+      allow list: if isActiveOwner(userId) && existing().ownerId == request.auth.uid;
       allow create: if isValidId(userId)
         && isValidId(analysisId)
-        && isOwner(userId)
         && isValidPredictionAnalysis(incoming(), userId, analysisId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isActiveOwner(userId);
       allow update: if isValidId(userId)
         && isValidId(analysisId)
-        && isOwner(userId)
         && isValidPredictionAnalysis(incoming(), userId, analysisId)
         && incoming().ownerId == existing().ownerId
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['liveScore', 'actualScore', 'updatedAt']);
-      allow delete: if isValidId(userId) && isValidId(analysisId) && isOwner(userId);
+        && (!('actualScore' in existing()) || incoming().actualScore == existing().actualScore)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['liveScore', 'actualScore', 'updatedAt'])
+        && isActiveOwner(userId);
+      allow delete: if isValidId(userId) && isValidId(analysisId) && isActiveOwner(userId);
     }
 
-    // 4. Saved Multiple Slips / Hot Tips / Imported Bet Slips
+    // 4. Saved Multiple Slips / Hot Tips / Imported Bet Slips (Strictly private per active owner; terminal status lock)
     match /users/{userId}/multiples/{multipleId} {
-      allow get: if isValidId(userId) && isValidId(multipleId) && (isOwner(userId) || isAdmin());
-      allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || isAdmin();
+      allow get: if isValidId(userId) && isValidId(multipleId) && isActiveOwner(userId);
+      allow list: if isActiveOwner(userId) && existing().ownerId == request.auth.uid;
       allow create: if isValidId(userId)
         && isValidId(multipleId)
-        && isOwner(userId)
         && isValidMultipleSlip(incoming(), userId, multipleId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isActiveOwner(userId);
       allow update: if isValidId(userId)
         && isValidId(multipleId)
-        && isOwner(userId)
         && isValidMultipleSlip(incoming(), userId, multipleId)
         && incoming().ownerId == existing().ownerId
         && incoming().id == existing().id
@@ -498,14 +614,19 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (existing().status != 'cashed_out'
+          (existing().status == 'pending'
             && incoming().status in ['pending', 'won', 'lost', 'cancelled']
             && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'status', 'resolvedAt', 'updatedAt']))
           || (existing().status == 'pending'
             && incoming().status == 'cashed_out'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cashedOutAmount', 'cashedOutAt', 'resolvedAt', 'updatedAt']))
-        );
-      allow delete: if isValidId(userId) && isValidId(multipleId) && isOwner(userId);
+          || (existing().status in ['won', 'lost', 'cancelled']
+            && incoming().status == existing().status
+            && (!('resolvedAt' in existing()) || incoming().resolvedAt == existing().resolvedAt)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'resolvedAt', 'updatedAt']))
+        )
+        && isActiveOwner(userId);
+      allow delete: if isValidId(userId) && isValidId(multipleId) && isActiveOwner(userId);
     }
 
     // 5. Global App Configuration (Public non-PII get on 'global', Admin-only writes)
@@ -513,13 +634,12 @@ service cloud.firestore {
       allow get: if isValidId(configId) && configId == 'global';
       allow create: if isValidId(configId)
         && configId == 'global'
-        && isAdmin()
         && isValidAppGlobalConfig(incoming())
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isAdmin();
       allow update: if isValidId(configId)
         && configId == 'global'
-        && isAdmin()
         && isValidAppGlobalConfig(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -536,29 +656,32 @@ service cloud.firestore {
           'updatedByUid',
           'updatedByEmail',
           'updatedAt'
-        ]);
+        ])
+        && isAdmin();
       allow delete: if isValidId(configId) && configId == 'global' && isBootstrappedAdmin();
     }
 
-    // 6. User Directory for Admin Panel (Owner can sync own stats; Admins can list & manage role/status)
+    // 6. User Directory for Admin Panel (Owner can sync own stats; Admins manage role/status)
     match /userAccounts/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
       allow create: if isValidId(userId)
-        && isOwner(userId)
-        && incoming().ownerId == request.auth.uid
         && isValidUserAccountRecord(incoming(), userId)
+        && incoming().ownerId == request.auth.uid
+        && matchesAuthEmail(incoming().email)
         && (incoming().role == 'user' || isBootstrappedAdmin())
         && incoming().status == 'active'
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isOwner(userId);
       allow update: if isValidId(userId)
         && isValidUserAccountRecord(incoming(), userId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isOwner(userId)
+          (isActiveOwner(userId)
+            && matchesAuthEmail(incoming().email)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName',
               'email',
@@ -569,6 +692,7 @@ service cloud.firestore {
               'updatedAt'
             ]))
           || (isAdmin()
+            && incoming().email == existing().email
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'role',
               'status',
@@ -589,17 +713,17 @@ service cloud.firestore {
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow create: if isValidId(userId)
-        && (isAdmin() || (isOwner(userId) && isBootstrappedAdmin()))
         && isValidAdminGrant(incoming(), userId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (isOwner(userId) && isBootstrappedAdmin() && matchesAuthEmail(incoming().email)));
       allow update: if isValidId(userId)
-        && isAdmin()
         && isValidAdminGrant(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'grantedByUid', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'grantedByUid', 'updatedAt'])
+        && isAdmin();
       allow delete: if isValidId(userId)
         && isAdmin()
         && userId != request.auth.uid

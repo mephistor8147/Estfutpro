@@ -10,6 +10,8 @@ import {
   Copy,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   Flame,
   ImagePlus,
   Loader2,
@@ -405,6 +407,76 @@ function LegStatusDot({
   );
 }
 
+function getSlipStartDateLabel(
+  item: MultipleHistoryItem,
+  fallbackDateText: string
+): string {
+  const candidates: Array<{ label: string; sortKey: number }> = [];
+  const now = new Date();
+  const baseYear = now.getFullYear();
+
+  for (const leg of item.legs) {
+    const raw = String(leg.dateLabel || '').trim();
+    if (!raw) continue;
+    const norm = normalizeTextSimple(raw);
+    if (norm === 'importado' || norm === 'agendado' || norm === 'tbd') continue;
+
+    // Extract time HH:mm if present
+    const timeMatch = raw.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+    const hh = timeMatch ? Number(timeMatch[1]) : 23;
+    const mm = timeMatch ? Number(timeMatch[2]) : 59;
+
+    // Try dd/mm
+    const dmMatch = raw.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
+    if (dmMatch) {
+      const day = Number(dmMatch[1]);
+      const month = Number(dmMatch[2]) - 1;
+      const year = dmMatch[3]
+        ? dmMatch[3].length === 2
+          ? 2000 + Number(dmMatch[3])
+          : Number(dmMatch[3])
+        : baseYear;
+      const dt = new Date(year, month, day, hh, mm);
+      if (Number.isFinite(dt.getTime())) {
+        const display = timeMatch
+          ? `${String(day).padStart(2, '0')}/${String(month + 1).padStart(2, '0')} · ${timeMatch[0]}`
+          : `${String(day).padStart(2, '0')}/${String(month + 1).padStart(2, '0')}`;
+        candidates.push({ label: display, sortKey: dt.getTime() });
+        continue;
+      }
+    }
+
+    if (norm.startsWith('ao vivo')) {
+      candidates.push({ label: 'Ao vivo', sortKey: now.getTime() - 1000 });
+      continue;
+    }
+
+    if (norm.startsWith('hoje')) {
+      const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm);
+      candidates.push({
+        label: timeMatch ? `Hoje · ${timeMatch[0]}` : 'Hoje',
+        sortKey: dt.getTime(),
+      });
+      continue;
+    }
+
+    if (norm.startsWith('amanh')) {
+      const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, hh, mm);
+      candidates.push({
+        label: timeMatch ? `Amanhã · ${timeMatch[0]}` : 'Amanhã',
+        sortKey: dt.getTime(),
+      });
+      continue;
+    }
+
+    candidates.push({ label: raw, sortKey: Number.MAX_SAFE_INTEGER - candidates.length });
+  }
+
+  if (candidates.length === 0) return fallbackDateText;
+  candidates.sort((a, b) => a.sortKey - b.sortKey);
+  return candidates[0].label;
+}
+
 export const HistoryView: React.FC<HistoryViewProps> = ({
   history,
   multipleHistory,
@@ -433,7 +505,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [confirmingCashOutId, setConfirmingCashOutId] = useState<string | null>(
     null
   );
+  const [expandedSlipIds, setExpandedSlipIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+
+  const toggleSlipVisibility = (itemId: string) => {
+    setExpandedSlipIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) {
+        next.delete(itemId);
+      } else {
+        next.add(itemId);
+      }
+      return next;
+    });
+  };
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [homeInput, setHomeInput] = useState<string>('1');
@@ -1111,6 +1198,117 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     ? evaluateSlipCashOut(item, liveMatchesByEventId)
                     : null;
                 const isConfirmingCashOut = confirmingCashOutId === item.id;
+                const isExpanded = expandedSlipIds.has(item.id);
+                const totalGamesCount = shouldGroupSlipByMatch(item)
+                  ? groupLegsByMatch(item.legs).length
+                  : item.legs.length;
+                const startDateText = getSlipStartDateLabel(item, dateText);
+                const wonLegsCount = item.legs.filter((l) => l.status === 'won').length;
+                const hasRealCashOut =
+                  item.status === 'cashed_out' &&
+                  typeof item.cashedOutAmount === 'number';
+                const hasEligibleLiveCashOut =
+                  item.status === 'pending' &&
+                  Boolean(cashOutOffer && cashOutOffer.eligible);
+
+                if (!isExpanded) {
+                  return (
+                    <article
+                      key={item.id}
+                      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-3.5 sm:p-4 transition-colors hover:border-slate-300 dark:hover:border-slate-700"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleSlipVisibility(item.id)}
+                          aria-expanded={false}
+                          className="flex-1 min-w-0 text-left grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-wrap lg:items-center gap-x-5 gap-y-2.5 tabular-nums"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                              Total de jogos
+                            </div>
+                            <div className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                              {totalGamesCount}{' '}
+                              {totalGamesCount === 1 ? 'jogo' : 'jogos'}
+                            </div>
+                          </div>
+
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                              Início
+                            </div>
+                            <div className="text-sm font-semibold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                              {startDateText}
+                            </div>
+                          </div>
+
+                          {wonLegsCount > 0 && (
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                                Acertos
+                              </div>
+                              <div className="text-sm font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                                {wonLegsCount}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                              Odd total
+                            </div>
+                            <div className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                              {effective.effectiveOdd.toFixed(2)}
+                            </div>
+                          </div>
+
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                              Ganho estimado
+                            </div>
+                            <div className="font-mono text-sm font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 truncate">
+                              {formatBrlCurrency(effective.effectivePotentialReturn)}
+                            </div>
+                          </div>
+
+                          {(hasRealCashOut || hasEligibleLiveCashOut) && (
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                                Cash-Out
+                              </div>
+                              <div
+                                className={`font-mono text-sm font-bold mt-0.5 truncate ${
+                                  hasRealCashOut
+                                    ? 'text-sky-700 dark:text-sky-400'
+                                    : 'text-amber-700 dark:text-amber-400'
+                                }`}
+                              >
+                                {formatBrlCurrency(
+                                  hasRealCashOut
+                                    ? (item.cashedOutAmount ?? 0)
+                                    : (cashOutOffer?.cashOutAmount ?? 0)
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleSlipVisibility(item.id)}
+                          aria-expanded={false}
+                          aria-label="Mostrar bilhete"
+                          title="Mostrar bilhete"
+                          className="min-h-[38px] px-2.5 sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shrink-0 transition-colors self-center"
+                        >
+                          <Eye className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline">Mostrar</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                }
 
                 return (
                   <article
@@ -1175,7 +1373,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0">
                         <span
                           className={`inline-flex items-center gap-1.5 text-xs font-bold ${
                             item.status === 'won'
@@ -1212,6 +1410,18 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                     : 'Pendente'}
                           </span>
                         </span>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleSlipVisibility(item.id)}
+                          aria-expanded={true}
+                          aria-label="Ocultar bilhete"
+                          title="Ocultar bilhete"
+                          className="min-h-[34px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline">Ocultar</span>
+                        </button>
                       </div>
                     </div>
 

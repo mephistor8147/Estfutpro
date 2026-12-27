@@ -103,6 +103,77 @@ function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
+const ISO_DATE_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+function ensureIsoDateString(val: unknown, fallback?: string): string {
+  const candidate = typeof val === 'string' ? val.trim() : '';
+  if (candidate.length >= 20 && candidate.length <= 64 && ISO_DATE_RE.test(candidate)) {
+    return candidate;
+  }
+  if (typeof val === 'string' && candidate) {
+    const parsed = new Date(candidate);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  }
+  if (fallback && fallback.length >= 20 && fallback.length <= 64 && ISO_DATE_RE.test(fallback)) {
+    return fallback;
+  }
+  return new Date().toISOString();
+}
+
+function sanitizeTeamIdentity(team: unknown, fallbackName: string, fallbackCode: string) {
+  const t = (team && typeof team === 'object' ? team : {}) as Record<string, unknown>;
+  const out: Record<string, string> = {
+    name: clampStr(t.name, 120, fallbackName),
+    shortCode: clampStr(t.shortCode, 16, fallbackCode),
+    primaryColor: clampStr(t.primaryColor, 32, '#0F766E'),
+    secondaryColor: clampStr(t.secondaryColor, 32, '#FFFFFF'),
+  };
+  if (typeof t.logoUrl === 'string' && t.logoUrl.trim()) {
+    out.logoUrl = clampStr(t.logoUrl, 512);
+  }
+  return out;
+}
+
+function sanitizeLiveScore(ls: LiveMatchScore): LiveMatchScore {
+  const state: LiveMatchScore['state'] =
+    ls.state === 'in' || ls.state === 'post' || ls.state === 'cancelled'
+      ? ls.state
+      : 'pre';
+  const cleaned: LiveMatchScore = {
+    homeGoals: clampNum(ls.homeGoals, 0, 30, 0),
+    awayGoals: clampNum(ls.awayGoals, 0, 30, 0),
+    state,
+    statusDetail: clampStr(ls.statusDetail, 120, 'Agendado'),
+    updatedAt: ensureIsoDateString(ls.updatedAt),
+  };
+  if (typeof ls.clock === 'string' && ls.clock.trim()) {
+    cleaned.clock = clampStr(ls.clock, 32);
+  }
+  if (typeof ls.sourceLabel === 'string' && ls.sourceLabel.trim()) {
+    cleaned.sourceLabel = clampStr(ls.sourceLabel, 80);
+  }
+  if (typeof ls.eventId === 'string' && ls.eventId.trim()) {
+    cleaned.eventId = clampStr(ls.eventId, 128);
+  }
+  if (typeof ls.leagueSlug === 'string' && ls.leagueSlug.trim()) {
+    cleaned.leagueSlug = clampStr(ls.leagueSlug, 80);
+  }
+  return cleaned;
+}
+
+function sanitizeAnalysisActualScore(
+  actual: NonNullable<PredictionHistoryItem['actualScore']>
+): NonNullable<PredictionHistoryItem['actualScore']> {
+  return {
+    homeGoals: clampNum(actual.homeGoals, 0, 30, 0),
+    awayGoals: clampNum(actual.awayGoals, 0, 30, 0),
+    recordedAt: ensureIsoDateString(actual.recordedAt),
+  };
+}
+
 function toIsoString(val: unknown, fallback?: string): string {
   if (val instanceof Timestamp) {
     return val.toDate().toISOString();
@@ -121,7 +192,8 @@ function toIsoString(val: unknown, fallback?: string): string {
 }
 
 export async function upsertUserProfile(user: User): Promise<void> {
-  if (!user.uid || !user.email) return;
+  const email = getUserPrimaryEmail(user);
+  if (!user.uid || !email) return;
   const path = `users/${user.uid}/private/profile`;
   const ref = doc(db, 'users', user.uid, 'private', 'profile');
 
@@ -129,7 +201,7 @@ export async function upsertUserProfile(user: User): Promise<void> {
     const snap = await getDoc(ref);
     const existingName = snap.exists() ? snap.data()?.displayName : undefined;
     const updatePayload: Record<string, unknown> = {
-      email: clampStr(user.email, 254),
+      email: clampStr(email, 254),
       updatedAt: serverTimestamp(),
     };
     if (
@@ -414,8 +486,8 @@ function buildAnalysisCreateDoc(uid: string, item: PredictionHistoryItem) {
     ownerId: uid,
     id: docId,
     competition: clampStr(item.competition, 140, 'Campeonato'),
-    homeTeam: stripUndefinedDeep(item.homeTeam),
-    awayTeam: stripUndefinedDeep(item.awayTeam),
+    homeTeam: sanitizeTeamIdentity(item.homeTeam, 'Mandante', 'CAS'),
+    awayTeam: sanitizeTeamIdentity(item.awayTeam, 'Visitante', 'FOR'),
     predictedHomePct: clampNum(item.predictedHomePct, 0, 100, 34),
     predictedDrawPct: clampNum(item.predictedDrawPct, 0, 100, 33),
     predictedAwayPct: clampNum(item.predictedAwayPct, 0, 100, 33),
@@ -424,21 +496,22 @@ function buildAnalysisCreateDoc(uid: string, item: PredictionHistoryItem) {
     mostLikelyScore: clampStr(item.mostLikelyScore, 24, '1 x 1'),
     over25Pct: clampNum(item.over25Pct, 0, 100, 50),
     bttsPct: clampNum(item.bttsPct, 0, 100, 50),
-    savedAtIso: clampStr(item.createdAt, 64, nowIso),
-    updatedAtIso: clampStr(item.updatedAt, 64, nowIso),
+    savedAtIso: ensureIsoDateString(item.createdAt, nowIso),
+    updatedAtIso: ensureIsoDateString(item.updatedAt, nowIso),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
   if (item.liveScore) {
-    rawDoc.liveScore = stripUndefinedDeep(item.liveScore);
+    rawDoc.liveScore = sanitizeLiveScore(item.liveScore);
   }
   if (item.actualScore) {
-    rawDoc.actualScore = stripUndefinedDeep(item.actualScore);
+    rawDoc.actualScore = sanitizeAnalysisActualScore(item.actualScore);
   }
   if (item.snapshot) {
     const trimmedSnapshot = {
-      ...item.snapshot,
+      id: clampStr(item.snapshot.id, 128, docId),
+      updatedAt: ensureIsoDateString(item.snapshot.updatedAt, nowIso),
       sources: Array.isArray(item.snapshot.sources)
         ? item.snapshot.sources.slice(0, 12)
         : [],
@@ -494,9 +567,9 @@ export function subscribeUserAnalyses(
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: PredictionHistoryItem[] = snapshot.docs.map((docSnap) =>
-        mapAnalysisSnap(docSnap.id, docSnap.data())
-      );
+      const items: PredictionHistoryItem[] = snapshot.docs
+        .filter((docSnap) => docSnap.data()?.ownerId === uid)
+        .map((docSnap) => mapAnalysisSnap(docSnap.id, docSnap.data()));
       items.sort(
         (a, b) =>
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -541,10 +614,10 @@ export async function updateUserAnalysisScore(
     updatedAt: serverTimestamp(),
   };
   if (updates.liveScore !== undefined) {
-    payload.liveScore = stripUndefinedDeep(updates.liveScore);
+    payload.liveScore = sanitizeLiveScore(updates.liveScore);
   }
   if (updates.actualScore !== undefined) {
-    payload.actualScore = stripUndefinedDeep(updates.actualScore);
+    payload.actualScore = sanitizeAnalysisActualScore(updates.actualScore);
   }
   try {
     await updateDoc(doc(db, 'users', uid, 'analyses', docId), payload);
@@ -588,6 +661,7 @@ function sanitizeLegs(legs: MultipleHistoryLeg[]): MultipleHistoryLeg[] {
         leg.status === 'cancelled'
           ? leg.status
           : 'pending',
+      liveScore: leg.liveScore ? sanitizeLiveScore(leg.liveScore) : undefined,
     })
   );
 }
@@ -619,7 +693,7 @@ function buildMultipleCreateDoc(uid: string, item: MultipleHistoryItem) {
       item.status === 'cancelled'
         ? item.status
         : 'pending',
-    savedAtIso: clampStr(item.createdAt, 64, nowIso),
+    savedAtIso: ensureIsoDateString(item.createdAt, nowIso),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -635,7 +709,7 @@ function buildMultipleCreateDoc(uid: string, item: MultipleHistoryItem) {
     rawDoc.cashedOutAmount = clampNum(item.cashedOutAmount, 0, 100000000, 0);
   }
   if (item.cashedOutAt) {
-    rawDoc.cashedOutAt = clampStr(item.cashedOutAt, 64);
+    rawDoc.cashedOutAt = ensureIsoDateString(item.cashedOutAt, nowIso);
   }
   if (item.source === 'tip' || item.source === 'image') {
     rawDoc.source = item.source;
@@ -647,7 +721,7 @@ function buildMultipleCreateDoc(uid: string, item: MultipleHistoryItem) {
     rawDoc.notes = clampStr(item.notes, 300);
   }
   if (item.resolvedAt) {
-    rawDoc.resolvedAt = clampStr(item.resolvedAt, 64);
+    rawDoc.resolvedAt = ensureIsoDateString(item.resolvedAt, nowIso);
   }
 
   return { docId, docData: rawDoc };
@@ -711,9 +785,9 @@ export function subscribeUserMultiples(
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: MultipleHistoryItem[] = snapshot.docs.map((docSnap) =>
-        mapMultipleSnap(docSnap.id, docSnap.data())
-      );
+      const items: MultipleHistoryItem[] = snapshot.docs
+        .filter((docSnap) => docSnap.data()?.ownerId === uid)
+        .map((docSnap) => mapMultipleSnap(docSnap.id, docSnap.data()));
       items.sort(
         (a, b) =>
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -765,7 +839,7 @@ export async function updateUserMultipleSlip(
         ? updates.status
         : 'pending',
     resolvedAt: updates.resolvedAt
-      ? clampStr(updates.resolvedAt, 64)
+      ? ensureIsoDateString(updates.resolvedAt)
       : deleteField(),
     updatedAt: serverTimestamp(),
   };
@@ -784,7 +858,7 @@ export async function cashOutUserMultipleSlip(
 ): Promise<void> {
   const docId = sanitizeDocId(multipleId);
   const path = `users/${uid}/multiples/${docId}`;
-  const tsIso = clampStr(cashedOutAtIso || new Date().toISOString(), 64);
+  const tsIso = ensureIsoDateString(cashedOutAtIso);
   const payload: Record<string, unknown> = {
     status: 'cashed_out',
     cashedOutAmount: clampNum(cashOutAmount, 0, 100000000, 0),
@@ -1017,7 +1091,8 @@ export async function saveAppGlobalConfig(
 
 export async function upsertUserAccountRecord(
   user: User,
-  stats: { analysesCount: number; multiplesCount: number }
+  stats: { analysesCount: number; multiplesCount: number },
+  options?: { preserveExistingCounts?: boolean }
 ): Promise<void> {
   const rawEmail = getUserPrimaryEmail(user);
   if (!user.uid || !rawEmail || !user.emailVerified) return;
@@ -1045,11 +1120,13 @@ export async function upsertUserAccountRecord(
       const updatePayload: Record<string, unknown> = {
         displayName: resolvedName,
         email,
-        analysesCount,
-        multiplesCount,
         lastLoginAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (!options?.preserveExistingCounts) {
+        updatePayload.analysesCount = analysesCount;
+        updatePayload.multiplesCount = multiplesCount;
+      }
       if (user.photoURL) {
         updatePayload.photoURL = clampStr(user.photoURL, 512);
       }
@@ -1222,47 +1299,4 @@ export async function adminUpdateUserAccount(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
-}
-
-export async function fetchUserHistoryForAdmin(
-  targetUid: string
-): Promise<{
-  analyses: PredictionHistoryItem[];
-  multiples: MultipleHistoryItem[];
-}> {
-  const safeUid = sanitizeDocId(targetUid);
-  const analysesPath = `users/${safeUid}/analyses`;
-  const multiplesPath = `users/${safeUid}/multiples`;
-
-  let analyses: PredictionHistoryItem[] = [];
-  try {
-    const snap = await getDocs(
-      query(collection(db, 'users', safeUid, 'analyses'), where('ownerId', '==', safeUid))
-    );
-    analyses = snap.docs
-      .map((d) => mapAnalysisSnap(d.id, d.data()))
-      .sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, analysesPath);
-  }
-
-  let multiples: MultipleHistoryItem[] = [];
-  try {
-    const snap = await getDocs(
-      query(collection(db, 'users', safeUid, 'multiples'), where('ownerId', '==', safeUid))
-    );
-    multiples = snap.docs
-      .map((d) => mapMultipleSnap(d.id, d.data()))
-      .sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, multiplesPath);
-  }
-
-  return { analyses, multiples };
 }
