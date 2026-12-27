@@ -43,13 +43,18 @@ import {
   computePoissonMarketsFromLambdas,
   type PoissonMarketsSnapshot,
 } from './poisson.js';
-import { parseBetSlipOcrText } from './betSlipTextParser.js';
+import {
+  normalizeParsedMarketLabel,
+  parseBetSlipOcrText,
+} from './betSlipTextParser.js';
 import { MULTIPLE_COMPETITION_SET } from './competitions.js';
 import {
   buildMultipleTipViaFlashscore,
   buildSuperCombinedTipViaFlashscore,
+  enrichParsedBetLegsViaFlashscore,
   fetchFlashscoreFeedMatches,
   fetchFlashscoreFixturesForScope,
+  fetchFlashscoreResultsForItems,
   mergeFlashscoreIntoDailyMatches,
   mergeUniqueFixtures,
 } from './flashscoreProvider.js';
@@ -1858,7 +1863,50 @@ export async function checkMultipleResultsService(
   if (!Array.isArray(legs) || legs.length === 0) {
     return [];
   }
-  return checkMultipleLegsResultsViaEspn(legs);
+  const queryItems: LiveScoreQueryItem[] = legs.map((leg, idx) => ({
+    key: `leg:${idx}`,
+    eventId: leg.eventId,
+    leagueSlug: leg.leagueSlug,
+    homeTeam: leg.homeTeam,
+    awayTeam: leg.awayTeam,
+    marketLabel: leg.marketLabel,
+  }));
+
+  const resolved = await getLiveScoresService(queryItems, {
+    forceRefresh: true,
+    allowWebFallback: false,
+  });
+
+  return legs.map((leg, idx) => {
+    const res = resolved[idx];
+    const hasScore =
+      res &&
+      res.found &&
+      typeof res.homeGoals === 'number' &&
+      typeof res.awayGoals === 'number';
+
+    return {
+      eventId: String(res?.eventId || leg.eventId || ''),
+      leagueSlug: String(res?.leagueSlug || leg.leagueSlug || ''),
+      state: res?.state,
+      clock: res?.clock,
+      statusDetail: res?.statusDetail,
+      completed: Boolean(res?.completed),
+      status:
+        res?.state === 'cancelled' || res?.marketStatus === 'cancelled'
+          ? 'cancelled'
+          : res?.completed && res.marketStatus
+            ? res.marketStatus
+            : 'pending',
+      actualScore: hasScore
+        ? {
+            homeGoals: res.homeGoals!,
+            awayGoals: res.awayGoals!,
+            statusDetail: res.statusDetail,
+          }
+        : undefined,
+    };
+  });
 }
 
 interface GeminiWebScoreItem {
@@ -2038,18 +2086,44 @@ export async function getLiveScoresService(
   }
 
   if (toFetch.length > 0) {
-    const espnResults = await fetchLiveScoresViaEspn(toFetch);
+    const fsDirectItems = toFetch.filter((item) =>
+      String(item.eventId || '').startsWith('fs_')
+    );
+    const espnCandidateItems = toFetch.filter(
+      (item) => !String(item.eventId || '').startsWith('fs_')
+    );
+
+    const missingForFlashscore: LiveScoreQueryItem[] = [...fsDirectItems];
     const missingForWeb: LiveScoreQueryItem[] = [];
 
-    espnResults.forEach((res, idx) => {
-      const orig = toFetch[idx];
-      if (res.found) {
-        finalByKey.set(orig.key, res);
-      } else {
-        missingForWeb.push(orig);
-        finalByKey.set(orig.key, res);
+    if (espnCandidateItems.length > 0) {
+      const espnResults = await fetchLiveScoresViaEspn(espnCandidateItems);
+      espnResults.forEach((res, idx) => {
+        const orig = espnCandidateItems[idx];
+        if (res.found) {
+          finalByKey.set(orig.key, res);
+        } else {
+          missingForFlashscore.push(orig);
+          finalByKey.set(orig.key, res);
+        }
+      });
+    }
+
+    if (missingForFlashscore.length > 0) {
+      const fsMap = await fetchFlashscoreResultsForItems(
+        missingForFlashscore,
+        evaluateMultipleMarketOutcome,
+        forceRefresh
+      );
+      for (const orig of missingForFlashscore) {
+        const fsRes = fsMap.get(orig.key);
+        if (fsRes && fsRes.found) {
+          finalByKey.set(orig.key, fsRes);
+        } else {
+          missingForWeb.push(orig);
+        }
       }
-    });
+    }
 
     if (allowWebFallback && missingForWeb.length > 0) {
       const webMap = await fetchMissingLiveScoresViaWebSearch(missingForWeb);
@@ -2250,7 +2324,8 @@ export async function parseBetSlipImageService(params: {
     if (!parsedOcr.isBetSlip || parsedOcr.legs.length === 0) {
       return parsedOcr;
     }
-    const enrichedLegs = await enrichParsedBetLegsViaEspn(parsedOcr.legs);
+    const espnEnriched = await enrichParsedBetLegsViaEspn(parsedOcr.legs);
+    const enrichedLegs = await enrichParsedBetLegsViaFlashscore(espnEnriched);
     const distinctSlugs = Array.from(
       new Set(
         enrichedLegs
@@ -2298,22 +2373,29 @@ export async function parseBetSlipImageService(params: {
     return buildNeedsLocalOcrResponse();
   }
 
-  const prompt = `Você é um especialista em leitura de bilhetes e comprovantes de apostas esportivas de futebol (Bet365, Betano, Superbet, KTO, Sportingbet, Betnacional, Novibet, Pixbet, EstrelaBet, prints de dicas/múltiplas, etc.).
-Analise cuidadosamente a imagem anexada e extraia TODAS as partidas de futebol, mercados/palpites, odds, valor apostado (stake), retorno potencial e status (ganha/perdida/pendente) que estejam realmente visíveis na imagem.
+  const prompt = `Você é um especialista em leitura de bilhetes e comprovantes de apostas esportivas de futebol (Bet365, Betano, Superbet, KTO, Sportingbet, Betnacional, Novibet, Pixbet, EstrelaBet, Betesporte, bancas locais, prints de dicas/múltiplas, etc.).
+Analise cuidadosamente a imagem anexada e extraia TODAS as partidas de futebol, mercados/palpites, odds, valor apostado (stake), odd total, retorno potencial (ou valor do prêmio) e status (ganha/perdida/cancelada/pendente) que estejam realmente visíveis na imagem.
 
 REGRAS ESTRITAS:
 1. NUNCA invente jogos, times, odds ou valores que não apareçam na imagem.
 2. Se a imagem NÃO contiver uma aposta ou lista de jogos de futebol, retorne "isBetSlip": false e "legs": [].
-3. Padronize o campo "marketLabel" em português claro do Brasil:
-   - Vitória do time: "Vitória <Nome do Time>"
-   - Empate seco: "Empate"
-   - Dupla chance / Hipótese dupla: "Dupla chance: <Nome do Time> ou Empate"
+3. Mantenha "homeTeam" como o PRIMEIRO time exibido (mandante) e "awayTeam" como o SEGUNDO time exibido (visitante). Nunca inverta a ordem.
+4. Padronize o campo "marketLabel" em português claro do Brasil:
+   - Se o bilhete mostrar "Vencedor do encontro" / "Resultado final" / "1X2" com seleção "Casa" ou "1": escreva "Vitória <homeTeam>".
+   - Se mostrar "Fora" ou "2": escreva "Vitória <awayTeam>".
+   - Se mostrar "Empate" ou "X": escreva "Empate".
+   - Dupla chance / Hipótese dupla / 1X / X2 / 12: "Dupla chance: <homeTeam> ou Empate", "Dupla chance: <awayTeam> ou Empate" ou "Dupla chance: <homeTeam> ou <awayTeam>".
+   - Empate anula a aposta / Draw No Bet / DNB: "Empate anula: <Time>".
    - Gols: "Mais de 1,5 gols", "Mais de 2,5 gols", "Menos de 2,5 gols", etc.
-   - Ambas marcam: "Ambas marcam: Sim" ou "Ambas marcam: Não"
-   - Outros mercados (escanteios, cartões, handicap, chutes, jogadores): mantenha a descrição fiel e clara em português.
-4. Converta valores monetários em formato brasileiro (ex: "R$ 50,00" -> 50; "R$ 1.250,40" -> 1250.4).
-5. Se a aposta tiver apenas 1 jogo e a odd individual não aparecer separada da odd total, use a odd total nesse jogo.
-6. Identifique ícones ou rótulos visuais de resultado por jogo (check verde / "Ganha" => "won"; X vermelho / "Perdida" => "lost"; relógio / "Em aberto" / ao vivo => "pending").`;
+   - Ambas marcam: "Ambas marcam: Sim" ou "Ambas marcam: Não".
+   - Outros mercados (escanteios, cartões, handicap, chutes, placar exato, jogadores): mantenha a descrição fiel em português.
+5. Converta valores monetários em formato brasileiro (ex: "R$ 50,00" -> 50; "R$ 1.250,40" -> 1250.4; "VALOR DO PRÊMIO R$ 704,01" -> potentialReturn: 704.01).
+6. Para "COTAÇÃO TOTAL ≈ 352.004" ou "ODD TOTAL 4,25", extraia o número decimal (ex: 352 ou 4.25). Se houver apenas 1 jogo e a odd individual não aparecer separada, use a odd total nesse jogo.
+7. Identifique ícones ou rótulos visuais de resultado por jogo:
+   - check verde / "Ganha" / "Green" / "Acerto" => "won"
+   - X vermelho / "Perdida" / "Red" / "Perda" => "lost"
+   - "Adiada" / "Cancelada" / "Anulada" / "Void" / "Reembolsada" => "cancelled"
+   - relógio / "Em aberto" / "Aberto" / ao vivo / não encerrado => "pending".`;
 
   let rawText = '{}';
   try {
@@ -2371,8 +2453,11 @@ REGRAS ESTRITAS:
       const awayTeam = String(leg.awayTeam).trim();
       const competition = String(leg.competition || '').trim() || 'Futebol';
       const dateLabel = String(leg.dateLabel || '').trim() || 'Importado';
-      const marketLabel =
-        String(leg.marketLabel || '').trim() || `Vitória ${homeTeam}`;
+      const marketLabel = normalizeParsedMarketLabel(
+        String(leg.marketLabel || '').trim(),
+        homeTeam,
+        awayTeam
+      );
       const odd = sanitizePositiveNumber(leg.odd, 0);
       return {
         homeTeam,
@@ -2437,8 +2522,9 @@ REGRAS ESTRITAS:
     potentialReturn = Number((stake * totalOdd).toFixed(2));
   }
 
-  // Enrich legs with official ESPN club crests, colors, and league slugs
-  const enrichedLegs = await enrichParsedBetLegsViaEspn(validLegsRaw);
+  // Enrich legs with official ESPN + Flashscore.com.br club crests, colors, and league slugs
+  const espnEnrichedLegs = await enrichParsedBetLegsViaEspn(validLegsRaw);
+  const enrichedLegs = await enrichParsedBetLegsViaFlashscore(espnEnrichedLegs);
 
   // Determine overall status (respecting leg statuses if clear)
   let status: MultipleTipStatus = sanitizeLegStatus(parsed?.status);

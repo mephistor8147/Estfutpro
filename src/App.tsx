@@ -1894,7 +1894,7 @@ export default function App() {
       const allowWebFallback = Boolean(options?.allowWebFallback);
       const silent = Boolean(options?.silent);
 
-      const queries: LiveScoreQueryItem[] = [];
+      const queries: Array<LiveScoreQueryItem & { priority: number }> = [];
 
       for (const item of multipleHistoryRef.current) {
         if (item.status === 'cashed_out') continue;
@@ -1906,6 +1906,12 @@ export default function App() {
             leg.status === 'cancelled' ||
             leg.liveScore?.state === 'cancelled';
           if (!forceRefresh && isPostDone) return;
+          const priority =
+            leg.liveScore?.state === 'in'
+              ? 0
+              : leg.status === 'pending'
+                ? 1
+                : 2;
           queries.push({
             key: `mul:${item.id}:${legIdx}`,
             eventId: leg.eventId,
@@ -1915,6 +1921,7 @@ export default function App() {
             awayTeam: leg.awayTeam,
             marketLabel: leg.marketLabel,
             dateHint: item.createdAt,
+            priority,
           });
         });
       }
@@ -1924,6 +1931,12 @@ export default function App() {
           (item.liveScore?.state === 'post' && item.actualScore !== undefined) ||
           item.liveScore?.state === 'cancelled';
         if (!forceRefresh && isPostDone) return;
+        const priority =
+          item.liveScore?.state === 'in'
+            ? 0
+            : !item.actualScore
+              ? 1
+              : 2;
         queries.push({
           key: `ana:${item.id}`,
           eventId: item.liveScore?.eventId,
@@ -1932,8 +1945,14 @@ export default function App() {
           homeTeam: item.homeTeam.name,
           awayTeam: item.awayTeam.name,
           dateHint: item.createdAt,
+          priority,
         });
       }
+
+      queries.sort((a, b) => a.priority - b.priority);
+      const boundedQueries: LiveScoreQueryItem[] = queries
+        .slice(0, 35)
+        .map(({ priority: _p, ...rest }) => rest);
 
       if (queries.length === 0) {
         if (!silent) {
@@ -1954,7 +1973,7 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            matches: queries.slice(0, 35),
+            matches: boundedQueries,
             forceRefresh,
             allowWebFallback,
           }),

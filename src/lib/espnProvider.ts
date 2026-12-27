@@ -4231,6 +4231,27 @@ function normalizeTeamText(value: string): string {
     .trim();
 }
 
+function teamMentionMatches(marketNorm: string, teamRaw: string): boolean {
+  const full = normalizeTeamText(teamRaw);
+  if (!full) return false;
+  if (marketNorm.includes(full)) return true;
+
+  const cleaned = cleanClubNameForMatch(teamRaw);
+  if (cleaned && cleaned.length >= 3 && marketNorm.includes(cleaned)) return true;
+
+  const tokens = (cleaned || full)
+    .split(/\s+/)
+    .filter((t) => t.length >= 3);
+  if (tokens.length === 0) return false;
+
+  const marketTokens = new Set(marketNorm.replace(/[^a-z0-9\s]+/g, ' ').split(/\s+/).filter(Boolean));
+  let matched = 0;
+  for (const tok of tokens) {
+    if (marketTokens.has(tok)) matched += 1;
+  }
+  return matched >= 1 && (matched === tokens.length || (tokens.length >= 2 && matched / tokens.length >= 0.5) || (tokens.length === 1 && matched === 1));
+}
+
 export function evaluateMultipleMarketOutcome(
   marketLabel: string,
   homeTeam: string,
@@ -4238,97 +4259,136 @@ export function evaluateMultipleMarketOutcome(
   homeGoals: number,
   awayGoals: number
 ): MultipleLegStatus {
-  const m = normalizeTeamText(marketLabel);
-  const h = normalizeTeamText(homeTeam);
-  const a = normalizeTeamText(awayTeam);
+  const rawNorm = normalizeTeamText(marketLabel)
+    .replace(/[·•|()\[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Strip trailing status words / odds / dates / times accidentally left in imported labels
+  const m = rawNorm
+    .replace(/\b(?:odd|cotacao|@)\s*[:=]?\s*\d+[.,]\d+\b/g, ' ')
+    .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
+    .replace(/\b\d{1,2}[:h]\d{2}\b/g, ' ')
+    .replace(/\b\d{1,4}[.,]\d{2,3}\b/g, ' ')
+    .replace(/\b(aberto|aberta|pendente|ganha|perdida|green|red|cancelada|adiada|anulada)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   const total = homeGoals + awayGoals;
 
-  // Skip non-goal / live-only specialized markets (corners, cards, shots, next goal, player props)
+  // Exact score ("Placar exato 2-1", "Resultado exato 2x1", "2:1")
+  const exactScoreMatch = m.match(/(?:placar\s+exato|resultado\s+exato|exact\s+score)\s*[:\-]?\s*(\d{1,2})\s*[x×:\-]\s*(\d{1,2})/);
+  if (exactScoreMatch) {
+    const expHome = Number(exactScoreMatch[1]);
+    const expAway = Number(exactScoreMatch[2]);
+    return homeGoals === expHome && awayGoals === expAway ? 'won' : 'lost';
+  }
+
+  // Skip non-goal / live-only specialized markets (corners, cards, shots, next goal, player props, handicap)
   if (
-    /(escanteio|corner|cartao|cartoes|card|chute|finalizac|impedimento|falta|handicap|asiatic|proximo gol)/.test(
+    /(escanteio|corner|cartao|cartoes|card|chute|finalizac|impedimento|falta|handicap|asiatic|proximo gol|jogador|marcar\s+a\s+qualquer)/.test(
       m
     )
   ) {
     return 'pending';
   }
 
-  // Over / Mais de X.5 gols
-  const overMatch = m.match(/(?:mais de|over|\+)\s*([0-9]+(?:[.,]5)?)\s*gol/);
+  // Over / Mais de / Acima de X(.5) (with or without "gols")
+  const overMatch = m.match(/(?:mais de|acima de|over|\+)\s*([0-9]+(?:[.,]5)?)(?:\s*gol(?:s)?)?\b/);
   if (overMatch) {
     const threshold = parseFloat(overMatch[1].replace(',', '.'));
     if (Number.isFinite(threshold)) {
+      if (Number.isInteger(threshold) && total === threshold) return 'cancelled'; // push
       return total > threshold ? 'won' : 'lost';
     }
   }
-  if (m.includes('mais de 1,5') || m.includes('mais de 1.5')) {
-    return total >= 2 ? 'won' : 'lost';
-  }
-  if (m.includes('mais de 2,5') || m.includes('mais de 2.5')) {
-    return total >= 3 ? 'won' : 'lost';
-  }
 
-  // Under / Menos de X.5 gols
-  const underMatch = m.match(/(?:menos de|under)\s*([0-9]+(?:[.,]5)?)\s*gol/);
+  // Under / Menos de / Abaixo de X(.5) (with or without "gols")
+  const underMatch = m.match(/(?:menos de|abaixo de|under)\s*([0-9]+(?:[.,]5)?)(?:\s*gol(?:s)?)?\b/);
   if (underMatch) {
     const threshold = parseFloat(underMatch[1].replace(',', '.'));
     if (Number.isFinite(threshold)) {
+      if (Number.isInteger(threshold) && total === threshold) return 'cancelled'; // push
       return total < threshold ? 'won' : 'lost';
     }
   }
 
-  // Ambas marcam (BTTS)
-  if (m.includes('ambas marcam') || m.includes('ambos marcam') || m.includes('btts')) {
-    if (m.includes('nao') || m.includes('no')) {
+  // Ambas marcam (BTTS / GG / NG)
+  if (/(ambas?\s*(?:as\s*equipes\s*|os\s*times\s*)?marcam|ambos?\s*(?:os\s*times\s*)?marcam|btts|\bgg\b|\bng\b)/.test(m)) {
+    if (/\b(nao|no|ng)\b/.test(m)) {
       return homeGoals === 0 || awayGoals === 0 ? 'won' : 'lost';
     }
     return homeGoals >= 1 && awayGoals >= 1 ? 'won' : 'lost';
   }
 
-  // Dupla chance (1X / X2 / 12 / Casa ou Fora)
+  // Draw No Bet / Empate anula a aposta
+  if (/(empate\s+anula|empate\s+devolve|draw\s+no\s+bet|\bdnb\b)/.test(m)) {
+    const hScore = teamMentionMatches(m, homeTeam);
+    const aScore = teamMentionMatches(m, awayTeam);
+    const pickHome = (hScore && !aScore) || /\b(casa|mandante|home|1)\b/.test(m);
+    const pickAway = (aScore && !hScore) || /\b(fora|visitante|away|2)\b/.test(m);
+    if (pickHome || pickAway) {
+      if (homeGoals === awayGoals) return 'cancelled'; // refunded on draw
+      if (pickHome) return homeGoals > awayGoals ? 'won' : 'lost';
+      return awayGoals > homeGoals ? 'won' : 'lost';
+    }
+  }
+
+  // Dupla chance (1X / X2 / 12 / Casa ou Empate / Fora ou Empate / Casa ou Fora)
   if (
-    m.includes('dupla chance') ||
-    m.includes('hipotese dupla') ||
-    m.includes('ou empate') ||
-    m.includes('casa ou fora') ||
-    m.includes('sem empate') ||
-    /\b(1x|x2|12)\b/.test(m)
+    /(dupla\s+chance|hipotese\s+dupla|ou\s+empate|empate\s+ou|casa\s+ou\s+fora|sem\s+empate|\b1x\b|\bx2\b|\b12\b|\b1\s*ou\s*x\b|\bx\s*ou\s*2\b|\b1\s*ou\s*2\b|\/\s*empate|empate\s*\/)/.test(
+      m
+    )
   ) {
-    if (/\b12\b/.test(m) || m.includes('casa ou fora') || m.includes('sem empate')) {
+    if (/\b12\b|\b1\s*ou\s*2\b|casa\s+ou\s+fora|sem\s+empate/.test(m)) {
       return homeGoals !== awayGoals ? 'won' : 'lost';
     }
-    if ((h && m.includes(h)) || /\b1x\b/.test(m)) {
+    const hMatch = teamMentionMatches(m, homeTeam);
+    const aMatch = teamMentionMatches(m, awayTeam);
+    if (/\b1x\b|\b1\s*ou\s*x\b|casa\s+ou\s+empate|empate\s+ou\s+casa|mandante\s+ou\s+empate/.test(m) || (hMatch && !aMatch)) {
       return homeGoals >= awayGoals ? 'won' : 'lost';
     }
-    if ((a && m.includes(a)) || /\bx2\b/.test(m)) {
+    if (/\bx2\b|\bx\s*ou\s*2\b|fora\s+ou\s+empate|empate\s+ou\s+fora|visitante\s+ou\s+empate/.test(m) || (aMatch && !hMatch)) {
       return awayGoals >= homeGoals ? 'won' : 'lost';
     }
   }
 
+  // Strip market header prefixes such as "Vencedor do encontro:", "Resultado final:", "1X2:"
+  const stripped = m
+    .replace(/^(?:vencedor\s*(?:do\s*(?:encontro|jogo|partida))?|resultado\s*(?:final|do\s*jogo|no\s*tempo\s*regulamentar)?|para\s*vencer|para\s*ganhar|moneyline|1x2|selecao|palpite)\s*[:\-–—]?\s*/i, '')
+    .trim();
+
   // Empate (1X2 Draw)
-  if (
-    m === 'empate' ||
-    m === 'x' ||
-    m.includes('resultado final: empate') ||
-    m.includes('resultado: empate')
-  ) {
+  if (stripped === 'empate' || stripped === 'draw' || stripped === 'x') {
     return homeGoals === awayGoals ? 'won' : 'lost';
   }
 
-  // Vitória / Resultado final (1X2 Team Win)
-  if (
-    m.startsWith('vitoria') ||
-    m.includes('resultado final') ||
-    m.includes('vence') ||
-    m === h ||
-    m === a
-  ) {
-    if (h && m.includes(h)) {
-      return homeGoals > awayGoals ? 'won' : 'lost';
-    }
-    if (a && m.includes(a)) {
-      return awayGoals > homeGoals ? 'won' : 'lost';
-    }
+  // Direct Casa / Fora / Mandante / Visitante / 1 / 2
+  if (stripped === 'casa' || stripped === 'mandante' || stripped === 'home' || stripped === '1' || stripped === 'time 1' || stripped === 'equipe 1') {
+    return homeGoals > awayGoals ? 'won' : 'lost';
   }
+  if (stripped === 'fora' || stripped === 'visitante' || stripped === 'away' || stripped === '2' || stripped === 'time 2' || stripped === 'equipe 2') {
+    return awayGoals > homeGoals ? 'won' : 'lost';
+  }
+
+  // Vitória / Resultado final (1X2 Team Win) with token-overlap tolerance
+  const isWinnerMarket =
+    stripped !== m ||
+    /(vitoria|resultado\s+final|vencedor|vence|para\s+vencer|para\s+ganhar)/.test(m);
+
+  const hMatch = teamMentionMatches(m, homeTeam);
+  const aMatch = teamMentionMatches(m, awayTeam);
+
+  if (isWinnerMarket) {
+    if (hMatch && !aMatch) return homeGoals > awayGoals ? 'won' : 'lost';
+    if (aMatch && !hMatch) return awayGoals > homeGoals ? 'won' : 'lost';
+    if (/\b(fora|visitante|away)\b/.test(m)) return awayGoals > homeGoals ? 'won' : 'lost';
+    if (/\b(casa|mandante|home)\b/.test(m)) return homeGoals > awayGoals ? 'won' : 'lost';
+    if (/\bempate\b/.test(m)) return homeGoals === awayGoals ? 'won' : 'lost';
+  }
+
+  // Bare team name selection (e.g. marketLabel = "Sepahan" or "Al Ittihad")
+  if (hMatch && !aMatch) return homeGoals > awayGoals ? 'won' : 'lost';
+  if (aMatch && !hMatch) return awayGoals > homeGoals ? 'won' : 'lost';
 
   return 'pending';
 }
@@ -4701,8 +4761,10 @@ export async function fetchLiveScoresViaEspn(
   const bounded = items.slice(0, 35);
   const resultsByKey = new Map<string, LiveScoreMatchResult>();
 
-  // Tier 1: Direct Event Summary lookup for items that already carry eventId
-  const directItems = bounded.filter((i) => i.eventId);
+  // Tier 1: Direct Event Summary lookup for ESPN items that already carry a numeric/non-Flashscore eventId
+  const directItems = bounded.filter(
+    (i) => i.eventId && !String(i.eventId).startsWith('fs_')
+  );
   const uniqueDirect = Array.from(
     new Map(
       directItems.map((i) => [`${i.leagueSlug || 'all'}:${i.eventId}`, i])

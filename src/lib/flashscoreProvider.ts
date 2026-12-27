@@ -2,8 +2,12 @@ import type {
   BettingMarketKey,
   ChampionshipScope,
   DailyBetOddsMatch,
+  LiveScoreMatchResult,
+  LiveScoreQueryItem,
   MatchLiveState,
   MultipleDayFilter,
+  MultipleLegStatus,
+  ParsedBetSlipLeg,
   SearchPreferences,
   SerieAMultipleLeg,
   SerieAMultipleTip,
@@ -2033,4 +2037,366 @@ export async function buildSuperCombinedTipViaFlashscore(): Promise<SuperCombine
     sameGameCombos,
     sourceUrl: 'https://www.flashscore.com.br/',
   };
+}
+
+// ---------------------------------------------------------------------------
+// Flashscore.com.br live / final / cancelled result verification (-3..+1 days)
+// ---------------------------------------------------------------------------
+
+type FlashscoreDayOffset = -3 | -2 | -1 | 0 | 1;
+
+interface FlashscoreStatusMatch {
+  id: string;
+  timestamp: number;
+  state: MatchLiveState;
+  completed: boolean;
+  clock?: string;
+  statusDetail: string;
+  country: string;
+  competition: string;
+  leagueSlug: string;
+  homeTeam: string;
+  awayTeam: string;
+  homeShortCode: string;
+  awayShortCode: string;
+  homeLogoUrl?: string;
+  awayLogoUrl?: string;
+  homeColor: string;
+  awayColor: string;
+  homeGoals?: number;
+  awayGoals?: number;
+}
+
+const statusFeedCache = new Map<
+  FlashscoreDayOffset,
+  { matches: FlashscoreStatusMatch[]; expiresAt: number }
+>();
+
+function parseFlashscoreAllStatesFeed(
+  rawText: string,
+  nowMs: number
+): FlashscoreStatusMatch[] {
+  const chunks = rawText.split('~');
+  const nowSec = Math.floor(nowMs / 1000);
+  const out: FlashscoreStatusMatch[] = [];
+
+  let currentCountry = '';
+  let currentSlug = 'fs.int';
+  let currentCompetition = 'Futebol Internacional';
+
+  for (const chunk of chunks) {
+    if (!chunk) continue;
+    if (chunk.startsWith('ZA÷')) {
+      let za = '';
+      let zy = '';
+      let zl = '';
+      for (const field of chunk.split('¬')) {
+        const sep = field.indexOf('÷');
+        if (sep <= 0) continue;
+        const key = field.slice(0, sep);
+        const val = field.slice(sep + 1);
+        if (key === 'ZA') za = cleanText(val, 100);
+        else if (key === 'ZY') zy = cleanText(val, 60);
+        else if (key === 'ZL') zl = cleanText(val, 160);
+      }
+      currentCountry = zy;
+      const mapped = mapFlashscoreLeagueSlug(zy, za, zl);
+      currentSlug = mapped.slug;
+      currentCompetition = mapped.competition;
+      continue;
+    }
+
+    if (!chunk.startsWith('AA÷')) continue;
+    const map = new Map<string, string>();
+    for (const field of chunk.split('¬')) {
+      const sep = field.indexOf('÷');
+      if (sep <= 0) continue;
+      map.set(field.slice(0, sep), field.slice(sep + 1));
+    }
+
+    const id = cleanText(map.get('AA'), 32);
+    if (!id || !SAFE_EVENT_ID_RE.test(id)) continue;
+
+    const ab = map.get('AB') || '';
+    const ac = map.get('AC') || '';
+    const adNum = Number(map.get('AD'));
+    if (!Number.isFinite(adNum) || adNum <= 0) continue;
+    const timestamp = adNum * 1000;
+
+    const homeTeam = cleanText(map.get('AE') || map.get('CX') || map.get('FH'), 80);
+    const awayTeam = cleanText(map.get('AF') || map.get('FK'), 80);
+    if (!homeTeam || !awayTeam) continue;
+
+    const isCancelled = CANCELLED_AC_CODES.has(ac);
+    const state: MatchLiveState = isCancelled
+      ? 'cancelled'
+      : ab === '3'
+        ? 'post'
+        : ab === '2'
+          ? 'in'
+          : 'pre';
+    const completed = state === 'post';
+
+    const agRaw = map.get('AG');
+    const ahRaw = map.get('AH');
+    const parsedHome =
+      agRaw !== undefined && agRaw !== '' && Number.isFinite(Number(agRaw))
+        ? Math.max(0, Math.floor(Number(agRaw)))
+        : undefined;
+    const parsedAway =
+      ahRaw !== undefined && ahRaw !== '' && Number.isFinite(Number(ahRaw))
+        ? Math.max(0, Math.floor(Number(ahRaw)))
+        : undefined;
+
+    let clock: string | undefined;
+    let statusDetail = 'Agendado';
+    if (isCancelled) {
+      clock = 'CANC';
+      statusDetail =
+        ac === '4' || ac === '43'
+          ? 'Cancelada (Adiado)'
+          : ac === '7' || ac === '36' || ac === '8' || ac === '37'
+            ? 'Cancelada (Interrompido)'
+            : 'Partida cancelada';
+    } else if (state === 'post') {
+      clock = 'FIM';
+      statusDetail =
+        ac === '10'
+          ? 'Final (Prorr.)'
+          : ac === '11'
+            ? 'Final (Pên.)'
+            : 'Finalizado';
+    } else if (state === 'in') {
+      const aoRaw = Number(map.get('AO'));
+      const periodStartTs = Number.isFinite(aoRaw) && aoRaw > 0 ? aoRaw : null;
+      const liveInfo = resolveLiveClock(ac, periodStartTs, nowSec);
+      clock = liveInfo.clock;
+      statusDetail = liveInfo.statusDetail;
+    }
+
+    out.push({
+      id,
+      timestamp,
+      state,
+      completed,
+      clock,
+      statusDetail,
+      country: currentCountry,
+      competition: currentCompetition,
+      leagueSlug: currentSlug,
+      homeTeam,
+      awayTeam,
+      homeShortCode: cleanText(map.get('WM') || homeTeam, 3).toUpperCase() || 'MAN',
+      awayShortCode: cleanText(map.get('WN') || awayTeam, 3).toUpperCase() || 'VIS',
+      homeLogoUrl: sanitizeLogoUrl(map.get('OA')),
+      awayLogoUrl: sanitizeLogoUrl(map.get('OB')),
+      homeColor: pickColorFromName(homeTeam, 0),
+      awayColor: pickColorFromName(awayTeam, 3),
+      homeGoals: !isCancelled && (state === 'in' || state === 'post') ? parsedHome : undefined,
+      awayGoals: !isCancelled && (state === 'in' || state === 'post') ? parsedAway : undefined,
+    });
+  }
+
+  return out;
+}
+
+async function fetchFlashscoreStatusFeed(
+  dayOffset: FlashscoreDayOffset,
+  forceRefresh = false
+): Promise<FlashscoreStatusMatch[]> {
+  const cached = statusFeedCache.get(dayOffset);
+  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+    return cached.matches;
+  }
+
+  const sources = [
+    {
+      url: `${FLASHSCORE_BR_FEED_BASE}f_1_${dayOffset}_-3_pt-br_1`,
+      referer: 'https://www.flashscore.com.br/',
+    },
+    {
+      url: `${FLASHSCORE_EN_FEED_BASE}f_1_${dayOffset}_-3_en_1`,
+      referer: 'https://www.flashscore.com/',
+    },
+  ];
+
+  for (const source of sources) {
+    const text = await fetchFeedTextFromSource(source.url, source.referer);
+    if (!text) continue;
+    const matches = parseFlashscoreAllStatesFeed(text, Date.now());
+    if (matches.length > 0) {
+      const ttl = dayOffset === 0 ? 30 * 1000 : 10 * 60 * 1000;
+      statusFeedCache.set(dayOffset, { matches, expiresAt: Date.now() + ttl });
+      return matches;
+    }
+  }
+
+  return [];
+}
+
+function findMatchingFlashscoreStatusEvent(
+  item: { eventId?: string; homeTeam: string; awayTeam: string },
+  pool: FlashscoreStatusMatch[]
+): { match: FlashscoreStatusMatch; swapped: boolean } | null {
+  const rawEv = String(item.eventId || '').trim();
+  const fsId = rawEv.startsWith('fs_') ? rawEv.slice(3) : '';
+  if (fsId && SAFE_EVENT_ID_RE.test(fsId)) {
+    const exact = pool.find((m) => m.id === fsId);
+    if (exact) return { match: exact, swapped: false };
+  }
+
+  for (const candidate of pool) {
+    if (
+      teamNamesLikelyMatch(item.homeTeam, candidate.homeTeam) &&
+      teamNamesLikelyMatch(item.awayTeam, candidate.awayTeam)
+    ) {
+      return { match: candidate, swapped: false };
+    }
+  }
+
+  for (const candidate of pool) {
+    if (
+      teamNamesLikelyMatch(item.homeTeam, candidate.awayTeam) &&
+      teamNamesLikelyMatch(item.awayTeam, candidate.homeTeam)
+    ) {
+      return { match: candidate, swapped: true };
+    }
+  }
+
+  return null;
+}
+
+export async function fetchFlashscoreResultsForItems(
+  items: LiveScoreQueryItem[],
+  evaluateMarket: (
+    marketLabel: string,
+    homeTeam: string,
+    awayTeam: string,
+    homeGoals: number,
+    awayGoals: number
+  ) => MultipleLegStatus,
+  forceRefresh = false
+): Promise<Map<string, LiveScoreMatchResult>> {
+  const out = new Map<string, LiveScoreMatchResult>();
+  if (!Array.isArray(items) || items.length === 0) return out;
+
+  const nowIso = new Date().toISOString();
+  // Fetch recent & current slates in parallel (today, yesterday, -2 days, tomorrow)
+  const offsets: FlashscoreDayOffset[] = [0, -1, -2, -3, 1];
+  const feeds = await Promise.all(
+    offsets.map((offset) => fetchFlashscoreStatusFeed(offset, forceRefresh && offset === 0))
+  );
+
+  const seenIds = new Set<string>();
+  const pool: FlashscoreStatusMatch[] = [];
+  for (const list of feeds) {
+    for (const m of list) {
+      if (seenIds.has(m.id)) continue;
+      seenIds.add(m.id);
+      pool.push(m);
+    }
+  }
+
+  if (pool.length === 0) return out;
+
+  for (const item of items) {
+    const found = findMatchingFlashscoreStatusEvent(item, pool);
+    if (!found) continue;
+
+    const { match, swapped } = found;
+    const isCancelled = match.state === 'cancelled';
+    const homeGoals = swapped ? match.awayGoals : match.homeGoals;
+    const awayGoals = swapped ? match.homeGoals : match.awayGoals;
+    const hasScore =
+      !isCancelled &&
+      (match.state === 'in' || match.state === 'post') &&
+      typeof homeGoals === 'number' &&
+      typeof awayGoals === 'number';
+
+    const marketStatus: MultipleLegStatus | undefined = isCancelled
+      ? item.marketLabel
+        ? 'cancelled'
+        : undefined
+      : item.marketLabel && match.completed && hasScore
+        ? evaluateMarket(
+            item.marketLabel,
+            item.homeTeam,
+            item.awayTeam,
+            homeGoals!,
+            awayGoals!
+          )
+        : undefined;
+
+    out.set(item.key, {
+      key: item.key,
+      found: true,
+      state: match.state,
+      completed: match.completed,
+      homeGoals: hasScore ? homeGoals : undefined,
+      awayGoals: hasScore ? awayGoals : undefined,
+      clock: match.clock,
+      statusDetail: match.statusDetail,
+      eventId: `fs_${match.id}`,
+      leagueSlug: match.leagueSlug !== 'fs.int' ? match.leagueSlug : item.leagueSlug,
+      sourceLabel: 'Flashscore.com.br',
+      marketStatus,
+      updatedAt: nowIso,
+    });
+  }
+
+  return out;
+}
+
+export async function enrichParsedBetLegsViaFlashscore(
+  legs: ParsedBetSlipLeg[]
+): Promise<ParsedBetSlipLeg[]> {
+  if (!Array.isArray(legs) || legs.length === 0) return legs;
+  const needsEnrichment = legs.some((l) => !l.homeLogoUrl || !l.awayLogoUrl || !l.leagueSlug);
+  if (!needsEnrichment) return legs;
+
+  const offsets: FlashscoreDayOffset[] = [0, -1, -2, 1];
+  const feeds = await Promise.all(
+    offsets.map((offset) => fetchFlashscoreStatusFeed(offset, false))
+  );
+  const pool: FlashscoreStatusMatch[] = [];
+  const seen = new Set<string>();
+  for (const list of feeds) {
+    for (const m of list) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      pool.push(m);
+    }
+  }
+  if (pool.length === 0) return legs;
+
+  return legs.map((leg) => {
+    const matched = findMatchingFlashscoreStatusEvent(
+      { homeTeam: leg.homeTeam, awayTeam: leg.awayTeam },
+      pool
+    );
+    if (!matched) return leg;
+    const { match, swapped } = matched;
+    const homeLogo = swapped ? match.awayLogoUrl : match.homeLogoUrl;
+    const awayLogo = swapped ? match.homeLogoUrl : match.awayLogoUrl;
+    const homeCode = swapped ? match.awayShortCode : match.homeShortCode;
+    const awayCode = swapped ? match.homeShortCode : match.awayShortCode;
+    const homeColor = swapped ? match.awayColor : match.homeColor;
+    const awayColor = swapped ? match.homeColor : match.awayColor;
+
+    return {
+      ...leg,
+      homeShortCode: leg.homeLogoUrl ? leg.homeShortCode : homeCode || leg.homeShortCode,
+      awayShortCode: leg.awayLogoUrl ? leg.awayShortCode : awayCode || leg.awayShortCode,
+      homeLogoUrl: leg.homeLogoUrl || homeLogo,
+      awayLogoUrl: leg.awayLogoUrl || awayLogo,
+      homeColor: leg.homeColor || homeColor,
+      awayColor: leg.awayColor || awayColor,
+      leagueSlug:
+        leg.leagueSlug || (match.leagueSlug !== 'fs.int' ? match.leagueSlug : undefined),
+      competition:
+        leg.competition && leg.competition.toLowerCase() !== 'futebol'
+          ? leg.competition
+          : match.competition,
+    };
+  });
 }
