@@ -1203,96 +1203,160 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   ? groupLegsByMatch(item.legs).length
                   : item.legs.length;
                 const startDateText = getSlipStartDateLabel(item, dateText);
-                const wonLegsCount = item.legs.filter((l) => l.status === 'won').length;
+                const isLegCancelled = (leg: MultipleHistoryLeg) =>
+                  leg.status === 'cancelled' ||
+                  leg.liveScore?.state === 'cancelled' ||
+                  isCancelledStatusDetail(leg.liveScore?.statusDetail);
+                const cancelledLegsCount = item.legs.filter(isLegCancelled).length;
+                const wonLegsCount = item.legs.filter(
+                  (l) => !isLegCancelled(l) && l.status === 'won'
+                ).length;
+                const lostLegsCount = item.legs.filter(
+                  (l) => !isLegCancelled(l) && l.status === 'lost'
+                ).length;
+                const pendingLegsCount = Math.max(
+                  0,
+                  item.legs.length - wonLegsCount - lostLegsCount - cancelledLegsCount
+                );
+                const liveLegsCount = item.legs.filter(
+                  (l) => !isLegCancelled(l) && l.liveScore?.state === 'in'
+                ).length;
+                const activeLegsCount = item.legs.length - cancelledLegsCount;
+                const derivedSlipStatus: MultipleTipStatus =
+                  item.status !== 'pending'
+                    ? item.status
+                    : lostLegsCount > 0
+                      ? 'lost'
+                      : activeLegsCount > 0 && wonLegsCount === activeLegsCount
+                        ? 'won'
+                        : activeLegsCount === 0 && cancelledLegsCount > 0
+                          ? 'cancelled'
+                          : 'pending';
+                const statusMeta =
+                  derivedSlipStatus === 'won'
+                    ? {
+                        label: 'Ganho',
+                        borderClass: 'border-l-emerald-500 dark:border-l-emerald-400',
+                        badgeClass:
+                          'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-300',
+                        Icon: CheckCircle2,
+                      }
+                    : derivedSlipStatus === 'lost'
+                      ? {
+                          label: 'Perdido',
+                          borderClass: 'border-l-rose-500 dark:border-l-rose-400',
+                          badgeClass:
+                            'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800/80 text-rose-700 dark:text-rose-300',
+                          Icon: XCircle,
+                        }
+                      : derivedSlipStatus === 'cashed_out'
+                        ? {
+                            label: 'Cash-Out',
+                            borderClass: 'border-l-sky-500 dark:border-l-sky-400',
+                            badgeClass:
+                              'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800/80 text-sky-700 dark:text-sky-300',
+                            Icon: Wallet,
+                          }
+                        : derivedSlipStatus === 'cancelled'
+                          ? {
+                              label: 'Cancelado',
+                              borderClass: 'border-l-slate-400 dark:border-l-slate-500',
+                              badgeClass:
+                                'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300',
+                              Icon: Ban,
+                            }
+                          : {
+                              label: 'Pendente',
+                              borderClass: 'border-l-amber-400 dark:border-l-amber-500',
+                              badgeClass:
+                                'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300',
+                              Icon: Clock,
+                            };
+                const StatusIcon = statusMeta.Icon;
                 const hasRealCashOut =
                   item.status === 'cashed_out' &&
                   typeof item.cashedOutAmount === 'number';
                 const hasEligibleLiveCashOut =
                   item.status === 'pending' &&
+                  derivedSlipStatus === 'pending' &&
                   Boolean(cashOutOffer && cashOutOffer.eligible);
 
                 if (!isExpanded) {
                   return (
                     <article
                       key={item.id}
-                      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-3.5 sm:p-4 transition-colors hover:border-slate-300 dark:hover:border-slate-700"
+                      className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 border-l-4 ${statusMeta.borderClass} p-3.5 sm:p-4 space-y-3 transition-colors hover:border-slate-300 dark:hover:border-slate-700`}
                     >
-                      <div className="flex items-start justify-between gap-3">
-                        <button
-                          type="button"
-                          onClick={() => toggleSlipVisibility(item.id)}
-                          aria-expanded={false}
-                          className="flex-1 min-w-0 text-left grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-wrap lg:items-center gap-x-5 gap-y-2.5 tabular-nums"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                              Total de jogos
-                            </div>
-                            <div className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                              {totalGamesCount}{' '}
-                              {totalGamesCount === 1 ? 'jogo' : 'jogos'}
-                            </div>
+                      {/* Top Evolution Bar: Overall Slip Status + Live Per-Leg Counts + Mostrar */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0 tabular-nums">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold shrink-0 ${statusMeta.badgeClass}`}
+                          >
+                            <StatusIcon className="w-3.5 h-3.5 shrink-0" />
+                            <span>{statusMeta.label}</span>
+                          </span>
+
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-semibold">
+                            {wonLegsCount > 0 && (
+                              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                                <span
+                                  className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {wonLegsCount}{' '}
+                                  {wonLegsCount === 1 ? 'ganho' : 'ganhos'}
+                                </span>
+                              </span>
+                            )}
+                            {lostLegsCount > 0 && (
+                              <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                                <span
+                                  className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {lostLegsCount}{' '}
+                                  {lostLegsCount === 1 ? 'perdido' : 'perdidos'}
+                                </span>
+                              </span>
+                            )}
+                            {pendingLegsCount > 0 && (
+                              <span className="inline-flex items-center gap-1 text-amber-800 dark:text-amber-300 whitespace-nowrap">
+                                <span
+                                  className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {pendingLegsCount}{' '}
+                                  {pendingLegsCount === 1 ? 'pendente' : 'pendentes'}
+                                </span>
+                              </span>
+                            )}
+                            {cancelledLegsCount > 0 && (
+                              <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                <span
+                                  className="w-2 h-2 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {cancelledLegsCount}{' '}
+                                  {cancelledLegsCount === 1 ? 'cancelado' : 'cancelados'}
+                                </span>
+                              </span>
+                            )}
+                            {liveLegsCount > 0 && (
+                              <span className="inline-flex items-center gap-1 font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>{liveLegsCount} ao vivo</span>
+                              </span>
+                            )}
                           </div>
-
-                          <div className="min-w-0">
-                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                              Início
-                            </div>
-                            <div className="text-sm font-semibold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
-                              {startDateText}
-                            </div>
-                          </div>
-
-                          {wonLegsCount > 0 && (
-                            <div className="min-w-0">
-                              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                                Acertos
-                              </div>
-                              <div className="text-sm font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                                {wonLegsCount}
-                              </div>
-                            </div>
-                          )}
-
-                          <div className="min-w-0">
-                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                              Odd total
-                            </div>
-                            <div className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                              {effective.effectiveOdd.toFixed(2)}
-                            </div>
-                          </div>
-
-                          <div className="min-w-0">
-                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                              Ganho estimado
-                            </div>
-                            <div className="font-mono text-sm font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 truncate">
-                              {formatBrlCurrency(effective.effectivePotentialReturn)}
-                            </div>
-                          </div>
-
-                          {(hasRealCashOut || hasEligibleLiveCashOut) && (
-                            <div className="min-w-0">
-                              <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                                Cash-Out
-                              </div>
-                              <div
-                                className={`font-mono text-sm font-bold mt-0.5 truncate ${
-                                  hasRealCashOut
-                                    ? 'text-sky-700 dark:text-sky-400'
-                                    : 'text-amber-700 dark:text-amber-400'
-                                }`}
-                              >
-                                {formatBrlCurrency(
-                                  hasRealCashOut
-                                    ? (item.cashedOutAmount ?? 0)
-                                    : (cashOutOffer?.cashOutAmount ?? 0)
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </button>
+                        </div>
 
                         <button
                           type="button"
@@ -1300,12 +1364,78 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           aria-expanded={false}
                           aria-label="Mostrar bilhete"
                           title="Mostrar bilhete"
-                          className="min-h-[38px] px-2.5 sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shrink-0 transition-colors self-center"
+                          className="min-h-[38px] px-2.5 sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shrink-0 transition-colors"
                         >
                           <Eye className="w-3.5 h-3.5 shrink-0" />
                           <span className="hidden sm:inline">Mostrar</span>
                         </button>
                       </div>
+
+                      {/* Compact Metrics Row */}
+                      <button
+                        type="button"
+                        onClick={() => toggleSlipVisibility(item.id)}
+                        aria-expanded={false}
+                        className="w-full min-w-0 text-left grid grid-cols-2 sm:grid-cols-4 lg:flex lg:flex-wrap lg:items-center gap-x-6 gap-y-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 tabular-nums"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                            Total de jogos
+                          </div>
+                          <div className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                            {totalGamesCount}{' '}
+                            {totalGamesCount === 1 ? 'jogo' : 'jogos'}
+                          </div>
+                        </div>
+
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                            Início
+                          </div>
+                          <div className="text-sm font-semibold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                            {startDateText}
+                          </div>
+                        </div>
+
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                            Odd total
+                          </div>
+                          <div className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                            {effective.effectiveOdd.toFixed(2)}
+                          </div>
+                        </div>
+
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                            Ganho estimado
+                          </div>
+                          <div className="font-mono text-sm font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 truncate">
+                            {formatBrlCurrency(effective.effectivePotentialReturn)}
+                          </div>
+                        </div>
+
+                        {(hasRealCashOut || hasEligibleLiveCashOut) && (
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                              Cash-Out
+                            </div>
+                            <div
+                              className={`font-mono text-sm font-bold mt-0.5 truncate ${
+                                hasRealCashOut
+                                  ? 'text-sky-700 dark:text-sky-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
+                              {formatBrlCurrency(
+                                hasRealCashOut
+                                  ? (item.cashedOutAmount ?? 0)
+                                  : (cashOutOffer?.cashOutAmount ?? 0)
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </button>
                     </article>
                   );
                 }
