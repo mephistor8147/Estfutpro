@@ -4,6 +4,7 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   onSnapshot,
@@ -1298,5 +1299,47 @@ export async function adminUpdateUserAccount(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+const ONLINE_WINDOW_MS = 4 * 60 * 1000;
+
+export async function upsertUserPresence(uid: string): Promise<void> {
+  const safeUid = sanitizeDocId(uid);
+  const path = `presence/${safeUid}`;
+  try {
+    await setDoc(doc(db, 'presence', safeUid), {
+      ownerId: safeUid,
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn(`[Presence] Falha ao atualizar presença (${path}):`, error);
+  }
+}
+
+export async function removeUserPresence(uid: string): Promise<void> {
+  const safeUid = sanitizeDocId(uid);
+  const path = `presence/${safeUid}`;
+  try {
+    await deleteDoc(doc(db, 'presence', safeUid));
+  } catch (error) {
+    console.warn(`[Presence] Falha ao remover presença (${path}):`, error);
+  }
+}
+
+export async function fetchOnlineUsersCount(): Promise<number | null> {
+  try {
+    const cutoff = Timestamp.fromMillis(Date.now() - ONLINE_WINDOW_MS);
+    const q = query(
+      collection(db, 'presence'),
+      where('lastSeenAt', '>=', cutoff)
+    );
+    const snapshot = await getCountFromServer(q);
+    const count = snapshot.data().count;
+    return Number.isFinite(count) ? count : null;
+  } catch (error) {
+    console.warn('[Presence] Falha ao consultar usuários online:', error);
+    return null;
   }
 }

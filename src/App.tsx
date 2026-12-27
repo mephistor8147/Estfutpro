@@ -24,6 +24,7 @@ import {
   Target,
   Ticket,
   User as UserIcon,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -44,9 +45,11 @@ import {
   deleteUserAnalysis,
   deleteUserMultiple,
   ensureBootstrappedAdminGrant,
+  fetchOnlineUsersCount,
   getUserPrimaryEmail,
   isBootstrappedAdminEmail,
   migrateLocalDataToFirestore,
+  removeUserPresence,
   sanitizeDocId,
   saveUserPreferences,
   subscribeAppGlobalConfig,
@@ -57,6 +60,7 @@ import {
   updateUserAnalysisScore,
   updateUserMultipleSlip,
   upsertUserAccountRecord,
+  upsertUserPresence,
   upsertUserProfile,
 } from './lib/firestoreSync.ts';
 import { dispatchAppNotification } from './lib/notifications.ts';
@@ -401,6 +405,7 @@ export default function App() {
     null
   );
   const [userAccount, setUserAccount] = useState<UserAccountRecord | null>(null);
+  const [onlineUsersCount, setOnlineUsersCount] = useState<number | null>(null);
   const [notificationsList, setNotificationsList] = useState<InAppNotificationItem[]>(
     []
   );
@@ -740,6 +745,9 @@ export default function App() {
     setAuthError(null);
     setIsSigningOut(true);
     try {
+      if (signingOutUid) {
+        await removeUserPresence(signingOutUid);
+      }
       await signOutFirebase();
       migratedUidRef.current = null;
       historyOwnerUidRef.current = null;
@@ -750,6 +758,7 @@ export default function App() {
       setIsAdmin(false);
       setAdminCheckDoneForUid(null);
       setUserAccount(null);
+      setOnlineUsersCount(null);
       setHistory([]);
       setMultipleHistory([]);
       setLiveScoresUpdatedAt(null);
@@ -786,6 +795,60 @@ export default function App() {
       setIsSigningOut(false);
     }
   }, [pushNotification]);
+
+  // Real online users presence heartbeat (only verified signed-in users, zero PII)
+  useEffect(() => {
+    if (!isAuthReady) return;
+    if (!authUser || !authUser.emailVerified) {
+      setOnlineUsersCount(null);
+      return;
+    }
+
+    const activeUid = authUser.uid;
+    let cancelled = false;
+    let inFlight = false;
+
+    const syncPresence = async () => {
+      if (cancelled || inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        await upsertUserPresence(activeUid);
+        if (cancelled) return;
+        const count = await fetchOnlineUsersCount();
+        if (!cancelled && count !== null) {
+          setOnlineUsersCount(count);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void syncPresence();
+
+    const intervalId = window.setInterval(() => {
+      void syncPresence();
+    }, 120_000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void syncPresence();
+      }
+    };
+
+    const handlePageHide = () => {
+      void removeUserPresence(activeUid);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [authUser, isAuthReady]);
 
   const [homeTeamInput, setHomeTeamInput] = useState('Flamengo');
   const [awayTeamInput, setAwayTeamInput] = useState('Palmeiras');
@@ -2671,36 +2734,83 @@ export default function App() {
         </div>
       )}
 
-      {/* Compact Sticky Header (Mobile 52px / Desktop 3-Zone Top Bar) */}
-      <header className="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-3 sm:px-5 lg:px-8 h-13 lg:h-16 flex items-center justify-between gap-2 sm:gap-3 lg:gap-4">
-          <a
-            href="#top"
-            onClick={(e) => {
-              e.preventDefault();
-              selectTab('analyzer');
-            }}
-            className="font-display text-lg sm:text-xl lg:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 truncate max-w-[130px] min-[380px]:max-w-[165px] sm:max-w-[220px]"
-          >
-            {globalConfig.appName || 'CampoStats'}
-          </a>
+      {/* Compact Sticky Header (Mobile 56px / Desktop 3-Zone Top Bar) */}
+      <header className="sticky top-0 z-30 bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-4 lg:px-6 xl:px-8 h-14 lg:h-16 flex items-center justify-between gap-1.5 sm:gap-2.5 lg:gap-3">
+          {/* Left Zone: Brand + Real Online Users Count */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
+            <a
+              href="#top"
+              onClick={(e) => {
+                e.preventDefault();
+                selectTab('analyzer');
+              }}
+              className="font-display text-lg sm:text-xl lg:text-[22px] font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 truncate max-w-[118px] min-[390px]:max-w-[155px] sm:max-w-[200px] lg:max-w-[165px] xl:max-w-[210px] py-1 rounded-lg active:opacity-80 transition-opacity"
+            >
+              {globalConfig.appName || 'CampoStats'}
+            </a>
 
-          {/* Desktop Navigation (3-zone contract) */}
+            {authUser && onlineUsersCount !== null && (
+              <div
+                role="status"
+                aria-live="polite"
+                aria-label={`${onlineUsersCount} ${onlineUsersCount === 1 ? 'usuário online' : 'usuários online'} agora`}
+                title={`${onlineUsersCount} ${onlineUsersCount === 1 ? 'usuário online' : 'usuários online'} agora`}
+                className="inline-flex items-center gap-1 sm:gap-1.5 min-h-[28px] px-1.5 sm:px-2 py-0.5 rounded-lg bg-emerald-50/95 dark:bg-emerald-950/60 border border-emerald-200/90 dark:border-emerald-800/80 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0"
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>{onlineUsersCount}</span>
+                <span className="hidden min-[430px]:inline lg:hidden xl:inline">online</span>
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Navigation (Responsive 1024px+ with highlighted Dicas menu) */}
           <nav
             aria-label="Navegação principal"
-            className="hidden lg:flex items-center gap-2.5 xl:gap-5 text-xs xl:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0 overflow-x-auto no-scrollbar"
+            className="hidden lg:flex items-center gap-1 xl:gap-1.5 text-xs xl:text-[13px] font-medium text-slate-600 dark:text-slate-300 min-w-0 overflow-x-auto no-scrollbar py-1"
           >
             {navItems.map((item) => {
+              const Icon = item.icon;
               const active = activeTab === item.id;
+              const isTips = item.id === 'tips';
+
+              if (isTips) {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectTab(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`min-h-[40px] px-2.5 xl:px-3.5 py-1.5 rounded-xl border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 font-bold tracking-tight transition-all active:scale-[0.97] ${
+                      active
+                        ? 'bg-amber-500 dark:bg-amber-400 border-amber-600 dark:border-amber-300 text-slate-950 shadow-sm'
+                        : 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-600/80 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/70 hover:border-amber-400 shadow-xs'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        active
+                          ? 'text-slate-950 stroke-[2.4]'
+                          : 'text-orange-600 dark:text-amber-400 stroke-[2.25]'
+                      }`}
+                    />
+                    <span className="xl:hidden">{item.mobileLabel ?? item.label}</span>
+                    <span className="hidden xl:inline">{item.label}</span>
+                  </button>
+                );
+              }
+
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => selectTab(item.id)}
-                  className={`py-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  aria-current={active ? 'page' : undefined}
+                  className={`min-h-[40px] px-2 xl:px-2.5 py-1.5 rounded-xl transition-all whitespace-nowrap shrink-0 active:scale-[0.97] ${
                     active
-                      ? 'text-slate-900 dark:text-white border-emerald-700 dark:border-emerald-400 font-semibold'
-                      : 'border-transparent hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-emerald-50/90 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200 font-semibold border border-emerald-200/80 dark:border-emerald-800/80'
+                      : 'border border-transparent hover:bg-slate-100/90 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   {item.label}
@@ -2709,19 +2819,24 @@ export default function App() {
             })}
           </nav>
 
-          {/* Header Controls: Google Cloud Account + Theme Toggle */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Header Controls: Google Cloud Account + Theme Toggle + Mobile Menu */}
+          <div className="flex items-center gap-1 sm:gap-1.5 lg:gap-2 shrink-0">
             {authUser ? (
               <>
                 <button
                   type="button"
                   onClick={() => selectTab(isAdmin ? 'admin' : 'profile')}
+                  aria-label={
+                    isAdmin
+                      ? `Painel Admin (${authUser.email || ''})`
+                      : `Abrir meu perfil (${authUser.email || ''})`
+                  }
                   title={
                     isAdmin
                       ? `Painel Admin (${authUser.email || ''})`
                       : `Abrir meu perfil (${authUser.email || ''})`
                   }
-                  className={`min-h-[44px] px-2 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] lg:min-h-[40px] min-w-[44px] lg:min-w-0 px-2 sm:px-2.5 xl:px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap shrink-0 ${
                     activeTab === 'profile' || (isAdmin && activeTab === 'admin')
                       ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-100/80 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-100'
                       : 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200'
@@ -2735,9 +2850,9 @@ export default function App() {
                       className="w-5 h-5 rounded-md object-cover shrink-0"
                     />
                   ) : (
-                    <UserIcon className="w-3.5 h-3.5 shrink-0" />
+                    <UserIcon className="w-4 h-4 shrink-0" />
                   )}
-                  <span className="max-w-[68px] sm:max-w-[96px] truncate">
+                  <span className="hidden min-[420px]:inline max-w-[74px] sm:max-w-[92px] lg:hidden 2xl:inline truncate">
                     {(userAccount?.displayName || authUser.displayName || 'Perfil').split(' ')[0]}
                   </span>
                 </button>
@@ -2747,10 +2862,10 @@ export default function App() {
                   disabled={isSigningOut}
                   aria-label="Sair da conta"
                   title="Sair da conta"
-                  className="hidden sm:inline-flex min-h-[44px] min-w-[44px] px-2 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:border-rose-200 dark:hover:border-rose-900/70 hover:text-rose-700 dark:hover:text-rose-300 text-slate-600 dark:text-slate-300 text-xs font-semibold items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                  className="hidden sm:inline-flex min-h-[44px] lg:min-h-[40px] min-w-[44px] lg:min-w-[40px] 2xl:min-w-0 px-2 2xl:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:border-rose-200 dark:hover:border-rose-900/70 hover:text-rose-700 dark:hover:text-rose-300 text-slate-600 dark:text-slate-300 text-xs font-semibold items-center justify-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap shrink-0 disabled:opacity-60"
                 >
-                  <LogOut className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden md:inline">
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span className="hidden md:inline lg:hidden 2xl:inline">
                     {isSigningOut ? 'Saindo...' : 'Sair'}
                   </span>
                 </button>
@@ -2760,9 +2875,9 @@ export default function App() {
                 type="button"
                 onClick={handleSignInGoogle}
                 disabled={isSigningIn}
-                className="min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                className="min-h-[44px] lg:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                <LogIn className="w-3.5 h-3.5 shrink-0" />
+                <LogIn className="w-4 h-4 shrink-0" />
                 <span>{isSigningIn ? 'Entrando...' : 'Entrar'}</span>
               </button>
             )}
@@ -2771,17 +2886,18 @@ export default function App() {
               type="button"
               onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
               aria-label={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
-              className="min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
+              className="min-h-[44px] lg:min-h-[40px] min-w-[44px] lg:min-w-[40px] 2xl:min-w-0 px-2 2xl:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap shrink-0"
             >
               {theme === 'dark' ? (
                 <>
-                  <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="hidden sm:inline">Tema claro</span>
+                  <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span className="hidden sm:inline lg:hidden 2xl:inline">Claro</span>
                 </>
               ) : (
                 <>
-                  <Moon className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                  <span className="hidden sm:inline">Tema escuro</span>
+                  <Moon className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
+                  <span className="hidden sm:inline lg:hidden 2xl:inline">Escuro</span>
                 </>
               )}
             </button>
@@ -2791,14 +2907,14 @@ export default function App() {
               onClick={() => setIsMobileMoreOpen((prev) => !prev)}
               aria-expanded={isMobileMoreOpen}
               aria-label="Abrir menu Mais"
-              className={`md:hidden min-h-[44px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              className={`md:hidden min-h-[44px] min-w-[44px] px-2 sm:px-2.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.97] whitespace-nowrap shrink-0 ${
                 isSecondaryActive || isMobileMoreOpen
                   ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200'
                   : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
               }`}
             >
               <Menu className="w-4 h-4 shrink-0" />
-              <span>Mais</span>
+              <span className="hidden min-[420px]:inline">Mais</span>
             </button>
           </div>
         </div>
@@ -3627,6 +3743,38 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => selectTab('tips')}
+                className={`w-full min-h-[56px] px-3.5 py-2.5 rounded-2xl border text-left flex items-center gap-3 transition-all active:scale-[0.98] ${
+                  activeTab === 'tips'
+                    ? 'bg-amber-500 dark:bg-amber-400 border-amber-600 dark:border-amber-300 text-slate-950 shadow-sm'
+                    : 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-600/80 text-amber-950 dark:text-amber-100 hover:bg-amber-100 dark:hover:bg-amber-900/70'
+                }`}
+              >
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    activeTab === 'tips'
+                      ? 'bg-slate-950/10 text-slate-950'
+                      : 'bg-amber-500 text-slate-950 shadow-xs'
+                  }`}
+                >
+                  <Flame className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold truncate">Dicas quentes</div>
+                  <div
+                    className={`text-[11px] truncate ${
+                      activeTab === 'tips'
+                        ? 'text-slate-900/85'
+                        : 'text-amber-900/80 dark:text-amber-200/80'
+                    }`}
+                  >
+                    Seleções em destaque e múltiplas recomendadas
+                  </div>
+                </div>
+              </button>
+
               {mobileSecondaryItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -3641,7 +3789,7 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => selectTab(item.id)}
-                    className={`w-full min-h-[56px] px-3.5 py-2.5 rounded-2xl border text-left flex items-center gap-3 transition-colors ${
+                    className={`w-full min-h-[56px] px-3.5 py-2.5 rounded-2xl border text-left flex items-center gap-3 transition-all active:scale-[0.98] ${
                       active
                         ? 'bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-600 dark:border-emerald-500 text-emerald-950 dark:text-emerald-100'
                         : 'bg-slate-50/80 dark:bg-slate-950/50 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -3673,7 +3821,7 @@ export default function App() {
                   type="button"
                   onClick={handleSignOut}
                   disabled={isSigningOut}
-                  className="w-full min-h-[48px] px-3.5 py-2.5 rounded-2xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between gap-3 transition-colors disabled:opacity-60"
+                  className="w-full min-h-[48px] px-3.5 py-2.5 rounded-2xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between gap-3 transition-all active:scale-[0.98] disabled:opacity-60"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <LogOut className="w-4 h-4 shrink-0" />
@@ -3695,9 +3843,9 @@ export default function App() {
         aria-label="Navegação principal móvel"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 pb-safe"
       >
-        {/* Phones (< md): Fits all primary destinations including Modelos with zero horizontal cutoff */}
+        {/* Phones (< md): Fits all primary destinations with highlighted focal Dicas tab */}
         <div
-          className={`md:hidden grid items-center min-h-[56px] px-0.5 ${
+          className={`md:hidden grid items-end min-h-[60px] px-1 pt-1 ${
             mobilePrimaryItems.length === 6
               ? 'grid-cols-6'
               : mobilePrimaryItems.length === 5
@@ -3708,15 +3856,49 @@ export default function App() {
           {mobilePrimaryItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
+            const isTips = item.id === 'tips';
+
+            if (isTips) {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectTab(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className="min-h-[56px] px-0.5 pb-1 flex flex-col items-center justify-end transition-transform active:scale-[0.95] min-w-0"
+                >
+                  <span
+                    className={`-mt-3 w-11 h-11 rounded-2xl flex items-center justify-center transition-all shadow-md ring-2 ring-white dark:ring-slate-900 ${
+                      active
+                        ? 'bg-amber-500 dark:bg-amber-400 text-slate-950'
+                        : 'bg-amber-100 dark:bg-amber-950 border border-amber-300 dark:border-amber-500/80 text-orange-700 dark:text-amber-300'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5 shrink-0 stroke-[2.35]" />
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold tracking-tight mt-0.5 whitespace-nowrap truncate max-w-full ${
+                      active
+                        ? 'text-amber-900 dark:text-amber-300'
+                        : 'text-amber-800 dark:text-amber-300/95'
+                    }`}
+                  >
+                    {item.mobileLabel ?? item.label}
+                  </span>
+                </button>
+              );
+            }
+
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => selectTab(item.id)}
-                className={`min-h-[52px] px-0.5 py-1.5 flex flex-col items-center justify-center transition-colors min-w-0 ${
+                aria-current={active ? 'page' : undefined}
+                className={`min-h-[52px] mx-0.5 px-0.5 py-1.5 rounded-xl flex flex-col items-center justify-center transition-all active:scale-[0.95] min-w-0 ${
                   active
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                    ? 'bg-emerald-50/90 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 <Icon className={`w-5 h-5 shrink-0 ${active ? 'stroke-[2.25]' : 'stroke-[1.75]'}`} />
@@ -3728,20 +3910,48 @@ export default function App() {
           })}
         </div>
 
-        {/* Tablets (md to lg-1): All tabs comfortably distributed in one row */}
-        <div className="hidden md:grid grid-flow-col auto-cols-fr items-center min-h-[58px] px-2 max-w-4xl mx-auto">
+        {/* Tablets (md to lg-1): All tabs comfortably distributed in one row with highlighted Dicas */}
+        <div className="hidden md:grid grid-flow-col auto-cols-fr gap-1 items-end min-h-[62px] px-2.5 pt-1 pb-1 max-w-4xl mx-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
+            const isTips = item.id === 'tips';
+
+            if (isTips) {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectTab(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`min-h-[54px] px-2 py-1.5 rounded-2xl border flex flex-col items-center justify-center transition-all active:scale-[0.96] shadow-xs ${
+                    active
+                      ? 'bg-amber-500 dark:bg-amber-400 border-amber-600 dark:border-amber-300 text-slate-950'
+                      : 'bg-amber-50 dark:bg-amber-950/70 border-amber-300 dark:border-amber-600/80 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/70'
+                  }`}
+                >
+                  <Icon
+                    className={`w-5 h-5 shrink-0 stroke-[2.3] ${
+                      active ? 'text-slate-950' : 'text-orange-600 dark:text-amber-400'
+                    }`}
+                  />
+                  <span className="text-[11px] font-bold tracking-tight mt-0.5 whitespace-nowrap truncate max-w-full">
+                    {item.mobileLabel ?? item.label}
+                  </span>
+                </button>
+              );
+            }
+
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => selectTab(item.id)}
-                className={`min-h-[52px] px-1.5 py-1.5 flex flex-col items-center justify-center transition-colors ${
+                aria-current={active ? 'page' : undefined}
+                className={`min-h-[52px] px-1.5 py-1.5 rounded-xl flex flex-col items-center justify-center transition-all active:scale-[0.96] ${
                   active
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                    ? 'bg-emerald-50/90 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 <Icon className={`w-5 h-5 shrink-0 ${active ? 'stroke-[2.25]' : 'stroke-[1.75]'}`} />

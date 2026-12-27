@@ -516,6 +516,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPresence(data, userId) {
+      return data.keys().hasAll(['ownerId', 'lastSeenAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'lastSeenAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.lastSeenAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 1. Private User Profile (PII isolated, single fixed doc, no list)
     match /users/{userId}/private/{profileDocId} {
       allow get: if isValidId(userId) && isValidId(profileDocId) && profileDocId == 'profile' && isActiveOwner(userId);
@@ -728,6 +738,26 @@ service cloud.firestore {
         && isAdmin()
         && userId != request.auth.uid
         && (!('email' in existing()) || !isBootstrappedAdminEmailValue(existing().email));
+    }
+
+    // 8. Ephemeral Online Presence (Zero PII; list restricted to last 5 min window)
+    match /presence/{userId} {
+      allow get: if isValidId(userId) && isActiveOwner(userId);
+      allow list: if isVerifiedUser()
+        && existing().lastSeenAt >= request.time - duration.value(5, 'm');
+      allow create: if isValidId(userId)
+        && isValidPresence(incoming(), userId)
+        && incoming().lastSeenAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveOwner(userId);
+      allow update: if isValidId(userId)
+        && isValidPresence(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().lastSeenAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt', 'updatedAt'])
+        && isActiveOwner(userId);
+      allow delete: if isValidId(userId) && isOwner(userId);
     }
   }
 }

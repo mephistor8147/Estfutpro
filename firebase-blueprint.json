@@ -488,6 +488,30 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "grantedByUid", "createdAt", "updatedAt"]
+    },
+    "Presence": {
+      "title": "Presença Online do Usuário",
+      "description": "Registro mínimo sem PII para contabilizar usuários autenticados ativos nos últimos 5 minutos.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID do usuário autenticado.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de servidor da última atividade do usuário."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de servidor da última atualização."
+        }
+      },
+      "required": ["ownerId", "lastSeenAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -518,6 +542,10 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminGrant" },
       "description": "Permissões explícitas de administradores do aplicativo."
+    },
+    "/presence/{userId}": {
+      "schema": { "$ref": "#/entities/Presence" },
+      "description": "Presença efêmera sem PII de usuários verificados para contagem de usuários online (últimos 5 min)."
     }
   }
 }
