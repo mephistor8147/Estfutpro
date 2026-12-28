@@ -1386,6 +1386,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             {totalGamesCount}{' '}
                             {totalGamesCount === 1 ? 'jogo' : 'jogos'}
                           </div>
+                          {shouldGroupSlipByMatch(item) && (
+                            <div className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 mt-0.5 truncate">
+                              {totalGamesCount === 1
+                                ? `Combinada · ${item.legs.length} sel.`
+                                : `Múlt. + Comb. · ${item.legs.length} sel.`}
+                            </div>
+                          )}
                         </div>
 
                         <div className="min-w-0">
@@ -1459,7 +1466,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           </div>
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                          {item.betType === 'sgp' ? 'Criar Aposta (SGP) · ' : ''}
+                          {item.betType === 'sgp'
+                            ? 'Criar Aposta (SGP) · '
+                            : shouldGroupSlipByMatch(item)
+                              ? 'Múltipla + Combinada · '
+                              : ''}
                           {shouldGroupSlipByMatch(item) && (
                             <>
                               {groupLegsByMatch(item.legs).length}{' '}
@@ -1891,38 +1902,93 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                   </div>
                                 </div>
 
-                                {/* Stacked combined market picks */}
-                                <div className="space-y-1.5 pt-1">
-                                  {group.entries.map(({ leg: pick, legIdx }) => {
+                                {/* Combined market picks connected with vertical dot-and-line style */}
+                                <div className="pt-1.5 pb-0.5">
+                                  {group.entries.map(({ leg: pick, legIdx }, entryIdx) => {
                                     const isPickCancelled =
                                       pick.status === 'cancelled' ||
                                       pick.liveScore?.state === 'cancelled' ||
                                       isCancelledStatusDetail(pick.liveScore?.statusDetail);
                                     const meta = inferLegCategory(pick);
                                     const liveSignal = getLiveLegPartialSignal(pick);
+                                    const isFirst = entryIdx === 0;
+                                    const isLast = entryIdx === group.entries.length - 1;
+                                    const dotColorClass = isPickCancelled
+                                      ? 'bg-slate-400 dark:bg-slate-500'
+                                      : pick.status === 'won'
+                                        ? 'bg-emerald-600 dark:bg-emerald-400'
+                                        : pick.status === 'lost'
+                                          ? 'bg-rose-600 dark:bg-rose-400'
+                                          : 'bg-slate-900 dark:bg-slate-100';
 
                                     return (
                                       <div
                                         key={`${item.id}-${legIdx}`}
-                                        className={`rounded-lg border px-2.5 py-2 space-y-1.5 ${
-                                          isPickCancelled
-                                            ? 'border-slate-300/80 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900/60'
-                                            : pick.status === 'won'
-                                              ? 'border-emerald-300/80 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/25'
-                                              : pick.status === 'lost'
-                                                ? 'border-rose-300/80 dark:border-rose-800/80 bg-rose-50/40 dark:bg-rose-950/25'
-                                                : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/80'
-                                        }`}
+                                        className={`relative flex items-start gap-2.5 ${isLast ? '' : 'pb-3'}`}
                                       >
-                                        <div className="flex items-center justify-between gap-2">
+                                        <div className="relative flex flex-col items-center self-stretch w-3 shrink-0">
+                                          {!isFirst && (
+                                            <span
+                                              className="absolute top-0 h-[10px] w-[1.5px] bg-slate-800/75 dark:bg-slate-300/55"
+                                              aria-hidden="true"
+                                            />
+                                          )}
                                           <span
-                                            className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${getCategoryBadgeClass(
-                                              meta.category
-                                            )}`}
-                                          >
-                                            {meta.label}
-                                          </span>
-                                          <div className="flex items-center gap-2 shrink-0">
+                                            className={`relative z-10 mt-[5px] w-2.5 h-2.5 rounded-full shrink-0 ${dotColorClass}`}
+                                            aria-hidden="true"
+                                          />
+                                          {!isLast && (
+                                            <span
+                                              className="absolute top-[15px] bottom-0 w-[1.5px] bg-slate-800/75 dark:bg-slate-300/55"
+                                              aria-hidden="true"
+                                            />
+                                          )}
+                                        </div>
+
+                                        <div className="min-w-0 flex-1 flex items-start justify-between gap-2">
+                                          <div className="min-w-0">
+                                            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
+                                              {meta.label}
+                                            </div>
+                                            <p
+                                              className={`text-xs sm:text-[13px] font-bold leading-snug mt-0.5 ${
+                                                isPickCancelled
+                                                  ? 'text-slate-500 dark:text-slate-400 line-through'
+                                                  : 'text-slate-900 dark:text-slate-100'
+                                              }`}
+                                            >
+                                              {pick.marketLabel}
+                                            </p>
+
+                                            {isPickCancelled ? (
+                                              <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                                                Anulada · Odd 1.00
+                                              </p>
+                                            ) : (
+                                              <>
+                                                {(meta.category === 'cards' ||
+                                                  meta.category === 'corners') &&
+                                                  pick.statHighlight && (
+                                                    <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                                                      {pick.statHighlight}
+                                                    </p>
+                                                  )}
+                                                {liveSignal && (
+                                                  <p
+                                                    className={`text-[10px] font-semibold mt-0.5 ${
+                                                      liveSignal.positive
+                                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                                        : 'text-amber-700 dark:text-amber-400'
+                                                    }`}
+                                                  >
+                                                    {liveSignal.label}
+                                                  </p>
+                                                )}
+                                              </>
+                                            )}
+                                          </div>
+
+                                          <div className="flex items-center gap-2 shrink-0 pt-0.5">
                                             <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                                               {pick.probabilityPct > 0 ? `${pick.probabilityPct}%` : ''}
                                               {pick.probabilityPct > 0 && pick.odd > 1 ? ' · ' : ''}
@@ -1934,43 +2000,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                             />
                                           </div>
                                         </div>
-
-                                        <p
-                                          className={`text-xs font-semibold leading-snug ${
-                                            isPickCancelled
-                                              ? 'text-slate-500 dark:text-slate-400 line-through'
-                                              : 'text-emerald-700 dark:text-emerald-400'
-                                          }`}
-                                        >
-                                          {pick.marketLabel}
-                                        </p>
-
-                                        {isPickCancelled ? (
-                                          <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                                            Anulada · Odd 1.00
-                                          </p>
-                                        ) : (
-                                          <>
-                                            {(meta.category === 'cards' ||
-                                              meta.category === 'corners') &&
-                                              pick.statHighlight && (
-                                                <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                                                  {pick.statHighlight}
-                                                </p>
-                                              )}
-                                            {liveSignal && (
-                                              <p
-                                                className={`text-[10px] font-semibold ${
-                                                  liveSignal.positive
-                                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                                    : 'text-amber-700 dark:text-amber-400'
-                                                }`}
-                                              >
-                                                {liveSignal.label}
-                                              </p>
-                                            )}
-                                          </>
-                                        )}
                                       </div>
                                     );
                                   })}

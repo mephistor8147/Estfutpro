@@ -37,6 +37,7 @@ import {
   poissonPmf,
 } from './poisson.js';
 import { computeLiveInPlayMarkets } from './sportsbookEngine.js';
+import { buildSuperMultiComboCards } from './superComboBuilder.js';
 
 interface EspnSearchTeam {
   id: string;
@@ -3970,6 +3971,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       categoryLabel: opt.categoryLabel,
       statHighlight: opt.statHighlight,
       fairOdd: computeFairOddFromPct(opt.probabilityPct),
+      kickoffIso: match.timestamp ? new Date(match.timestamp).toISOString() : undefined,
       expectedCardsTotal: profile.expectedCardsTotal,
       expectedCornersTotal: profile.expectedCornersTotal,
     };
@@ -4171,6 +4173,7 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
         leagueSlug: match.leagueSlug,
         competition: match.compLabel,
         dateLabel: match.dateLabel,
+        kickoffIso: match.timestamp ? new Date(match.timestamp).toISOString() : undefined,
         homeTeam: match.homeName,
         awayTeam: match.awayName,
         homeShortCode: match.homeAbbr,
@@ -4202,6 +4205,21 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
       (a.combinedProbabilityPct + a.avgLegProbabilityPct * 0.35)
   );
 
+  // Build extra real leg pool across all analyzed profiles so >4 distinct 4-leg combos can be offered
+  const extraComboPool: SuperCombinedLeg[] = [];
+  for (const profile of profiles) {
+    for (const cat of ['result', 'goals', 'btts', 'cards', 'corners'] as SuperTipMarketCategory[]) {
+      const opt = profile.bestByCategory[cat];
+      if (opt) extraComboPool.push(toSuperLeg(profile, opt));
+    }
+  }
+  const expandedSameGameCombos = sameGameCombos.slice(0, 10);
+  const multiComboCards = buildSuperMultiComboCards(
+    multiMatchLegs,
+    expandedSameGameCombos,
+    extraComboPool
+  );
+
   const isTodaySlate = todayCount >= 3;
   const scopeLabel =
     todayCount >= 4
@@ -4218,7 +4236,8 @@ export async function buildSuperCombinedTipViaEspn(): Promise<SuperCombinedTip |
     multiMatchCombinedPct,
     multiMatchAvgPct,
     multiMatchFairOdd,
-    sameGameCombos: sameGameCombos.slice(0, 3),
+    multiComboCards,
+    sameGameCombos: expandedSameGameCombos,
     sourceUrl: 'https://www.espn.com/soccer/scoreboard',
   };
 }

@@ -9,6 +9,7 @@ import {
   getDocs,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -16,7 +17,7 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase.ts';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
 import type {
   AppGlobalConfig,
   AppSettings,
@@ -56,7 +57,10 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
 
 export const DEFAULT_APP_GLOBAL_CONFIG: AppGlobalConfig = {
   appName: 'CampoStats',
+  appLogoUrl: '',
   announcementBanner: '',
+  bannerLogoUrl: '',
+  bannerLogoEnabled: false,
   maintenanceMode: false,
   bettingMenuEnabled: true,
   defaultChampionshipScope: 'brasil',
@@ -65,6 +69,18 @@ export const DEFAULT_APP_GLOBAL_CONFIG: AppGlobalConfig = {
   oddsMarginPct: 5,
   minTipProbabilityPct: 60,
 };
+
+function sanitizeLogoUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 120000) return '';
+  if (/^https:\/\/[^\s]+$/i.test(trimmed)) return trimmed;
+  if (/^\/[^\s]*$/.test(trimmed)) return trimmed;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
 
 export function sanitizeDocId(rawId: string): string {
   const cleaned = String(rawId || '')
@@ -826,27 +842,345 @@ export async function updateUserMultipleSlip(
     legs: MultipleHistoryLeg[];
     status: MultipleTipStatus;
     resolvedAt?: string;
+  },
+  options?: {
+    preserveTerminalLegs?: boolean;
   }
 ): Promise<void> {
   const docId = sanitizeDocId(multipleId);
   const path = `users/${uid}/multiples/${docId}`;
-  const payload: Record<string, unknown> = {
-    legs: sanitizeLegs(updates.legs),
-    status:
-      updates.status === 'won' ||
-      updates.status === 'lost' ||
-      updates.status === 'cashed_out' ||
-      updates.status === 'cancelled'
-        ? updates.status
-        : 'pending',
-    resolvedAt: updates.resolvedAt
-      ? ensureIsoDateString(updates.resolvedAt)
-      : deleteField(),
-    updatedAt: serverTimestamp(),
-  };
+  const docRef = doc(db, 'users', uid, 'multiples', docId);
+  const sanitizedIncomingLegs = sanitizeLegs(updates.legs);
+  if (sanitizedIncomingLegs.length === 0) {
+    return;
+  }
+  const requestedStatus: MultipleTipStatus =
+    updates.status === 'won' ||
+    updates.status === 'lost' ||
+    updates.status === 'cashed_out' ||
+    updates.status === 'cancelled'
+      ? updates.status
+      : 'pending';
+
+  let diagCtx: {
+    phase: 'get' | 'update';
+    docId: string;
+    serverData?: Record<string, unknown>;
+    nextLegs?: MultipleHistoryLeg[];
+    payload?: Record<string, unknown>;
+    statusChanged?: boolean;
+    resolvedAtChanged?: boolean;
+    legsChanged?: boolean;
+  } = { phase: 'get', docId };
+
   try {
-    await updateDoc(doc(db, 'users', uid, 'multiples', docId), payload);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists()) {
+        return;
+      }
+
+      const serverData = snap.data() as Record<string, unknown>;
+      const rawServerStatus = serverData.status;
+      const serverStatus: MultipleTipStatus =
+        rawServerStatus === 'won' ||
+        rawServerStatus === 'lost' ||
+        rawServerStatus === 'cashed_out' ||
+        rawServerStatus === 'cancelled'
+          ? rawServerStatus
+          : 'pending';
+
+      if (serverStatus === 'cashed_out') {
+        return;
+      }
+
+      const serverLegs = Array.isArray(serverData.legs)
+        ? (serverData.legs as MultipleHistoryLeg[])
+        : null;
+
+      let nextLegs = sanitizedIncomingLegs;
+      if (
+        options?.preserveTerminalLegs &&
+        serverLegs &&
+        serverLegs.length === sanitizedIncomingLegs.length
+      ) {
+        nextLegs = sanitizedIncomingLegs.map((leg, idx) => {
+          const serverLegStatus = serverLegs[idx]?.status;
+          if (
+            (serverLegStatus === 'won' ||
+              serverLegStatus === 'lost' ||
+              serverLegStatus === 'cancelled') &&
+            leg.status === 'pending'
+          ) {
+            return { ...leg, status: serverLegStatus };
+          }
+          return leg;
+        });
+      }
+
+      const payload: Record<string, unknown> = {
+        legs: nextLegs,
+        updatedAt: serverTimestamp(),
+      };
+
+      const hasServerResolvedAt =
+        Object.prototype.hasOwnProperty.call(serverData, 'resolvedAt') &&
+        serverData.resolvedAt !== undefined;
+
+      let statusChanged = false;
+      let resolvedAtChanged = false;
+
+      if (
+        serverStatus === 'won' ||
+        serverStatus === 'lost' ||
+        serverStatus === 'cancelled'
+      ) {
+        // Keep terminal status immutable and never mutate or delete an existing resolvedAt.
+        if (!hasServerResolvedAt && updates.resolvedAt) {
+          payload.resolvedAt = ensureIsoDateString(updates.resolvedAt);
+          resolvedAtChanged = true;
+        }
+      } else {
+        // Pending slip: allow transition to pending/won/lost/cancelled (cashed_out uses cashOutUserMultipleSlip).
+        const nextStatus: MultipleTipStatus =
+          requestedStatus === 'cashed_out' ? 'pending' : requestedStatus;
+        if (nextStatus !== serverStatus) {
+          payload.status = nextStatus;
+          statusChanged = true;
+        }
+        if (nextStatus !== 'pending') {
+          payload.resolvedAt = ensureIsoDateString(updates.resolvedAt);
+          resolvedAtChanged = true;
+        } else if (hasServerResolvedAt) {
+          payload.resolvedAt = deleteField();
+          resolvedAtChanged = true;
+        }
+      }
+
+      const legsChanged =
+        !serverLegs ||
+        JSON.stringify(serverLegs) !== JSON.stringify(nextLegs);
+
+      if (!legsChanged && !statusChanged && !resolvedAtChanged) {
+        return;
+      }
+
+      diagCtx = {
+        phase: 'update',
+        docId,
+        serverData,
+        nextLegs,
+        payload,
+        statusChanged,
+        resolvedAtChanged,
+        legsChanged,
+      };
+
+      tx.update(docRef, payload);
+    });
   } catch (error) {
+    const failed: string[] = [];
+    const details: Record<string, unknown> = {};
+    const errObj = error as { code?: unknown; message?: unknown } | null;
+    const idRe = /^[a-zA-Z0-9_-]+$/;
+    const isIdOk = (v: unknown) =>
+      typeof v === 'string' && v.length >= 1 && v.length <= 128 && idRe.test(v);
+    const isIsoOk = (v: unknown) =>
+      typeof v === 'string' &&
+      v.length >= 20 &&
+      v.length <= 64 &&
+      ISO_DATE_RE.test(v);
+    const isStr = (v: unknown, min: number, max: number) =>
+      typeof v === 'string' && v.length >= min && v.length <= max;
+    const isNum = (v: unknown, min: number, max: number) =>
+      typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+    const check = (name: string, ok: boolean, info?: unknown) => {
+      if (!ok) {
+        failed.push(name);
+        if (info !== undefined) details[name] = info;
+      }
+    };
+
+    check('path.userId', isIdOk(uid));
+    check('path.multipleId', isIdOk(docId));
+
+    const sd = diagCtx.serverData;
+    const pl = diagCtx.payload;
+    if (sd && pl && diagCtx.nextLegs) {
+      const merged: Record<string, unknown> = { ...sd, ...pl };
+      if (pl.resolvedAt && typeof pl.resolvedAt !== 'string') {
+        delete merged.resolvedAt;
+      }
+      const reqKeys = [
+        'ownerId', 'id', 'tipSignature', 'competition', 'leagueSlug', 'dayFilter',
+        'legs', 'combinedProbabilityPct', 'totalOdd', 'stake', 'potentialReturn',
+        'status', 'savedAtIso', 'createdAt', 'updatedAt',
+      ];
+      const allowKeys = new Set([
+        ...reqKeys, 'betType', 'cashedOutAmount', 'cashedOutAt', 'source',
+        'bookmaker', 'notes', 'resolvedAt',
+      ]);
+      const mk = Object.keys(merged);
+      check('slip.hasAll', reqKeys.every((k) => k in merged), reqKeys.filter((k) => !(k in merged)));
+      check('slip.hasOnly', mk.every((k) => allowKeys.has(k)), mk.filter((k) => !allowKeys.has(k)));
+      check('slip.ownerId', merged.ownerId === uid);
+      check('slip.id', merged.id === docId);
+      check('slip.tipSignature', isStr(merged.tipSignature, 1, 500), typeof merged.tipSignature === 'string' ? merged.tipSignature.length : typeof merged.tipSignature);
+      check('slip.competition', isStr(merged.competition, 1, 180), typeof merged.competition === 'string' ? merged.competition.length : typeof merged.competition);
+      check('slip.leagueSlug', isStr(merged.leagueSlug, 1, 80), typeof merged.leagueSlug === 'string' ? merged.leagueSlug.length : typeof merged.leagueSlug);
+      check('slip.dayFilter', typeof merged.dayFilter === 'string' && ['all', 'today', 'tomorrow'].includes(merged.dayFilter), merged.dayFilter);
+      check('slip.legsSize', diagCtx.nextLegs.length >= 1 && diagCtx.nextLegs.length <= 20, diagCtx.nextLegs.length);
+      check('slip.combinedProbabilityPct', isNum(merged.combinedProbabilityPct, 0, 100), merged.combinedProbabilityPct);
+      check('slip.totalOdd', isNum(merged.totalOdd, 1, 100000), merged.totalOdd);
+      check('slip.stake', isNum(merged.stake, 0, 10000000), merged.stake);
+      check('slip.potentialReturn', isNum(merged.potentialReturn, 0, 100000000), merged.potentialReturn);
+      check('slip.status', typeof merged.status === 'string' && ['pending', 'won', 'lost', 'cashed_out', 'cancelled'].includes(merged.status), merged.status);
+      check('slip.betType', !('betType' in merged) || (typeof merged.betType === 'string' && ['single', 'multiple', 'sgp'].includes(merged.betType)), merged.betType);
+      check('slip.cashedOutAmount', !('cashedOutAmount' in merged) || isNum(merged.cashedOutAmount, 0, 100000000), merged.cashedOutAmount);
+      check('slip.cashedOutAt', !('cashedOutAt' in merged) || isIsoOk(merged.cashedOutAt), merged.cashedOutAt);
+      check('slip.source', !('source' in merged) || (typeof merged.source === 'string' && ['tip', 'image'].includes(merged.source)), merged.source);
+      check('slip.bookmaker', !('bookmaker' in merged) || isStr(merged.bookmaker, 0, 100), typeof merged.bookmaker === 'string' ? merged.bookmaker.length : merged.bookmaker);
+      check('slip.notes', !('notes' in merged) || isStr(merged.notes, 0, 300), typeof merged.notes === 'string' ? merged.notes.length : merged.notes);
+      check('slip.resolvedAt', !('resolvedAt' in merged) || isIsoOk(merged.resolvedAt), merged.resolvedAt);
+      check('slip.savedAtIso', isIsoOk(merged.savedAtIso), merged.savedAtIso);
+      check('slip.createdAt', sd.createdAt instanceof Timestamp, typeof sd.createdAt);
+
+      const leg0 = diagCtx.nextLegs[0] as unknown as Record<string, unknown> | undefined;
+      if (leg0) {
+        const legReq = [
+          'homeTeam', 'awayTeam', 'homeShortCode', 'awayShortCode', 'dateLabel',
+          'marketLabel', 'odd', 'probabilityPct', 'expectedGoalsHome', 'expectedGoalsAway', 'status',
+        ];
+        check('leg0.hasAll', legReq.every((k) => k in leg0), legReq.filter((k) => !(k in leg0)));
+        check('leg0.homeTeam', isStr(leg0.homeTeam, 1, 100), typeof leg0.homeTeam === 'string' ? leg0.homeTeam.length : typeof leg0.homeTeam);
+        check('leg0.awayTeam', isStr(leg0.awayTeam, 1, 100), typeof leg0.awayTeam === 'string' ? leg0.awayTeam.length : typeof leg0.awayTeam);
+        check('leg0.homeShortCode', isStr(leg0.homeShortCode, 1, 12), leg0.homeShortCode);
+        check('leg0.awayShortCode', isStr(leg0.awayShortCode, 1, 12), leg0.awayShortCode);
+        check('leg0.dateLabel', isStr(leg0.dateLabel, 1, 80), leg0.dateLabel);
+        check('leg0.marketLabel', isStr(leg0.marketLabel, 1, 140), typeof leg0.marketLabel === 'string' ? leg0.marketLabel.length : typeof leg0.marketLabel);
+        check('leg0.competition', !('competition' in leg0) || isStr(leg0.competition, 0, 120), typeof leg0.competition === 'string' ? leg0.competition.length : leg0.competition);
+        check('leg0.rationale', !('rationale' in leg0) || isStr(leg0.rationale, 0, 400), typeof leg0.rationale === 'string' ? leg0.rationale.length : leg0.rationale);
+        check('leg0.odd', isNum(leg0.odd, 1, 10000), leg0.odd);
+        check('leg0.probabilityPct', isNum(leg0.probabilityPct, 0, 100), leg0.probabilityPct);
+        check('leg0.expectedGoalsHome', isNum(leg0.expectedGoalsHome, 0, 15), leg0.expectedGoalsHome);
+        check('leg0.expectedGoalsAway', isNum(leg0.expectedGoalsAway, 0, 15), leg0.expectedGoalsAway);
+        check('leg0.status', typeof leg0.status === 'string' && ['pending', 'won', 'lost', 'cancelled'].includes(leg0.status), leg0.status);
+        const ls = leg0.liveScore as Record<string, unknown> | undefined;
+        if (ls && typeof ls === 'object') {
+          const lsReq = ['homeGoals', 'awayGoals', 'state', 'statusDetail', 'updatedAt'];
+          const lsAllow = new Set([...lsReq, 'clock', 'sourceLabel', 'eventId', 'leagueSlug']);
+          check('ls.hasAll', lsReq.every((k) => k in ls), lsReq.filter((k) => !(k in ls)));
+          check('ls.hasOnly', Object.keys(ls).every((k) => lsAllow.has(k)), Object.keys(ls).filter((k) => !lsAllow.has(k)));
+          check('ls.homeGoals', isNum(ls.homeGoals, 0, 30), ls.homeGoals);
+          check('ls.awayGoals', isNum(ls.awayGoals, 0, 30), ls.awayGoals);
+          check('ls.state', typeof ls.state === 'string' && ['pre', 'in', 'post', 'cancelled'].includes(ls.state), ls.state);
+          check('ls.clock', !('clock' in ls) || isStr(ls.clock, 0, 32), ls.clock);
+          check('ls.statusDetail', isStr(ls.statusDetail, 0, 120), ls.statusDetail);
+          check('ls.updatedAt', isIsoOk(ls.updatedAt), ls.updatedAt);
+          check('ls.sourceLabel', !('sourceLabel' in ls) || isStr(ls.sourceLabel, 0, 80), ls.sourceLabel);
+          check('ls.eventId', !('eventId' in ls) || isStr(ls.eventId, 0, 128), ls.eventId);
+          check('ls.leagueSlug', !('leagueSlug' in ls) || isStr(ls.leagueSlug, 0, 80), ls.leagueSlug);
+        } else if ('liveScore' in leg0) {
+          check('ls.isMap', false, typeof leg0.liveScore);
+        }
+      }
+      const serverLeg0 =
+        Array.isArray(sd.legs) && sd.legs[0] && typeof sd.legs[0] === 'object'
+          ? (sd.legs[0] as Record<string, unknown>)
+          : undefined;
+      if (serverLeg0) {
+        const legReq = [
+          'homeTeam', 'awayTeam', 'homeShortCode', 'awayShortCode', 'dateLabel',
+          'marketLabel', 'odd', 'probabilityPct', 'expectedGoalsHome', 'expectedGoalsAway', 'status',
+        ];
+        check('serverLeg0.hasAll', legReq.every((k) => k in serverLeg0), legReq.filter((k) => !(k in serverLeg0)));
+        check('serverLeg0.homeTeam', isStr(serverLeg0.homeTeam, 1, 100), typeof serverLeg0.homeTeam === 'string' ? serverLeg0.homeTeam.length : typeof serverLeg0.homeTeam);
+        check('serverLeg0.awayTeam', isStr(serverLeg0.awayTeam, 1, 100), typeof serverLeg0.awayTeam === 'string' ? serverLeg0.awayTeam.length : typeof serverLeg0.awayTeam);
+        check('serverLeg0.homeShortCode', isStr(serverLeg0.homeShortCode, 1, 12), serverLeg0.homeShortCode);
+        check('serverLeg0.awayShortCode', isStr(serverLeg0.awayShortCode, 1, 12), serverLeg0.awayShortCode);
+        check('serverLeg0.dateLabel', isStr(serverLeg0.dateLabel, 1, 80), serverLeg0.dateLabel);
+        check('serverLeg0.marketLabel', isStr(serverLeg0.marketLabel, 1, 140), typeof serverLeg0.marketLabel === 'string' ? serverLeg0.marketLabel.length : typeof serverLeg0.marketLabel);
+        check('serverLeg0.competition', !('competition' in serverLeg0) || isStr(serverLeg0.competition, 0, 120), typeof serverLeg0.competition === 'string' ? serverLeg0.competition.length : serverLeg0.competition);
+        check('serverLeg0.rationale', !('rationale' in serverLeg0) || isStr(serverLeg0.rationale, 0, 400), typeof serverLeg0.rationale === 'string' ? serverLeg0.rationale.length : serverLeg0.rationale);
+        check('serverLeg0.odd', isNum(serverLeg0.odd, 1, 10000), serverLeg0.odd);
+        check('serverLeg0.probabilityPct', isNum(serverLeg0.probabilityPct, 0, 100), serverLeg0.probabilityPct);
+        check('serverLeg0.expectedGoalsHome', isNum(serverLeg0.expectedGoalsHome, 0, 15), serverLeg0.expectedGoalsHome);
+        check('serverLeg0.expectedGoalsAway', isNum(serverLeg0.expectedGoalsAway, 0, 15), serverLeg0.expectedGoalsAway);
+        check('serverLeg0.status', typeof serverLeg0.status === 'string' && ['pending', 'won', 'lost', 'cancelled'].includes(serverLeg0.status), serverLeg0.status);
+        const sLs = serverLeg0.liveScore as Record<string, unknown> | undefined;
+        if (sLs && typeof sLs === 'object') {
+          const lsReq = ['homeGoals', 'awayGoals', 'state', 'statusDetail', 'updatedAt'];
+          const lsAllow = new Set([...lsReq, 'clock', 'sourceLabel', 'eventId', 'leagueSlug']);
+          check('serverLs.hasAll', lsReq.every((k) => k in sLs), lsReq.filter((k) => !(k in sLs)));
+          check('serverLs.hasOnly', Object.keys(sLs).every((k) => lsAllow.has(k)), Object.keys(sLs).filter((k) => !lsAllow.has(k)));
+          check('serverLs.homeGoals', isNum(sLs.homeGoals, 0, 30), sLs.homeGoals);
+          check('serverLs.awayGoals', isNum(sLs.awayGoals, 0, 30), sLs.awayGoals);
+          check('serverLs.state', typeof sLs.state === 'string' && ['pre', 'in', 'post', 'cancelled'].includes(sLs.state), sLs.state);
+          check('serverLs.clock', !('clock' in sLs) || isStr(sLs.clock, 0, 32), sLs.clock);
+          check('serverLs.statusDetail', isStr(sLs.statusDetail, 0, 120), sLs.statusDetail);
+          check('serverLs.updatedAt', isIsoOk(sLs.updatedAt), sLs.updatedAt);
+          check('serverLs.sourceLabel', !('sourceLabel' in sLs) || isStr(sLs.sourceLabel, 0, 80), sLs.sourceLabel);
+          check('serverLs.eventId', !('eventId' in sLs) || isStr(sLs.eventId, 0, 128), sLs.eventId);
+          check('serverLs.leagueSlug', !('leagueSlug' in sLs) || isStr(sLs.leagueSlug, 0, 80), sLs.leagueSlug);
+        } else if ('liveScore' in serverLeg0) {
+          check('serverLs.isMap', false, typeof serverLeg0.liveScore);
+        }
+      }
+
+      check('sd.ownerEqUid', sd.ownerId === uid, sd.ownerId);
+      check('sd.idEqDocId', sd.id === docId, sd.id);
+      check('sd.updatedAtIsTs', sd.updatedAt instanceof Timestamp, typeof sd.updatedAt);
+      const authUid = auth.currentUser?.uid;
+      check('auth.uidEqPath', authUid === uid, authUid);
+      check('auth.emailVerified', auth.currentUser?.emailVerified === true, auth.currentUser?.emailVerified);
+    }
+
+    let userAccountState: Record<string, unknown> = {};
+    try {
+      const uaSnap = await getDoc(doc(db, 'userAccounts', uid));
+      userAccountState = {
+        exists: uaSnap.exists(),
+        status: uaSnap.exists() ? uaSnap.data()?.status : null,
+        role: uaSnap.exists() ? uaSnap.data()?.role : null,
+      };
+    } catch (uaErr) {
+      userAccountState = {
+        readError: String((uaErr as { code?: unknown; message?: unknown })?.code || uaErr),
+      };
+    }
+
+    const diffKeys =
+      sd && pl
+        ? Object.keys(pl).filter((k) => {
+            if (k === 'updatedAt') return true;
+            const pv = pl[k];
+            if (pv && typeof pv === 'object' && !(pv instanceof Timestamp) && !Array.isArray(pv)) {
+              return true;
+            }
+            return JSON.stringify(sd[k]) !== JSON.stringify(pv);
+          })
+        : undefined;
+
+    console.error(
+      '[updateUserMultipleSlip] ruleCheck:',
+      JSON.stringify({
+        phase: diagCtx.phase,
+        docId,
+        errCode: errObj?.code,
+        errMsg: typeof errObj?.message === 'string' ? errObj.message.slice(0, 200) : undefined,
+        serverStatus: sd?.status,
+        nextStatus: pl?.status ?? sd?.status,
+        legsCount: diagCtx.nextLegs?.length,
+        hasServerResolvedAt: sd ? 'resolvedAt' in sd : undefined,
+        payloadKeys: pl ? Object.keys(pl) : undefined,
+        diffKeys,
+        userAccountState,
+        serverOwnerId: sd?.ownerId,
+        serverDocIdField: sd?.id,
+        failed,
+        details,
+      })
+    );
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -976,7 +1310,10 @@ export function subscribeAppGlobalConfig(
         rawMult === 4 || rawMult === 5 || rawMult === 10 ? rawMult : 3;
       onData({
         appName: clampStr(d.appName, 80, 'CampoStats'),
+        appLogoUrl: sanitizeLogoUrl(d.appLogoUrl),
         announcementBanner: clampStr(d.announcementBanner ?? '', 280),
+        bannerLogoUrl: sanitizeLogoUrl(d.bannerLogoUrl),
+        bannerLogoEnabled: Boolean(d.bannerLogoEnabled),
         maintenanceMode: Boolean(d.maintenanceMode),
         bettingMenuEnabled: Boolean(d.bettingMenuEnabled ?? true),
         defaultChampionshipScope:
@@ -1009,7 +1346,10 @@ export function subscribeAppGlobalConfig(
 
 const APP_CONFIG_ALLOWED_KEYS = new Set([
   'appName',
+  'appLogoUrl',
   'announcementBanner',
+  'bannerLogoUrl',
+  'bannerLogoEnabled',
   'maintenanceMode',
   'bettingMenuEnabled',
   'defaultChampionshipScope',
@@ -1041,7 +1381,10 @@ export async function saveAppGlobalConfig(
 
   const basePayload = {
     appName: clampStr(config.appName, 80, 'CampoStats'),
+    appLogoUrl: sanitizeLogoUrl(config.appLogoUrl),
     announcementBanner: clampStr(config.announcementBanner ?? '', 280),
+    bannerLogoUrl: sanitizeLogoUrl(config.bannerLogoUrl),
+    bannerLogoEnabled: Boolean(config.bannerLogoEnabled),
     maintenanceMode: Boolean(config.maintenanceMode),
     bettingMenuEnabled: Boolean(config.bettingMenuEnabled),
     defaultChampionshipScope:

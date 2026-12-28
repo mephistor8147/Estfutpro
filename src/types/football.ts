@@ -327,7 +327,10 @@ export interface AppSettings {
 
 export interface AppGlobalConfig {
   appName: string;
+  appLogoUrl?: string;
   announcementBanner: string;
+  bannerLogoUrl?: string;
+  bannerLogoEnabled?: boolean;
   maintenanceMode: boolean;
   bettingMenuEnabled: boolean;
   defaultChampionshipScope: ChampionshipScope;
@@ -631,6 +634,7 @@ export interface SuperCombinedLeg extends SerieAMultipleLeg {
   categoryLabel: string;
   statHighlight: string;
   fairOdd: number;
+  kickoffIso?: string;
   expectedCardsTotal?: number | null;
   expectedCornersTotal?: number | null;
 }
@@ -640,6 +644,7 @@ export interface SuperSameGameCombo {
   leagueSlug: string;
   competition: string;
   dateLabel: string;
+  kickoffIso?: string;
   homeTeam: string;
   awayTeam: string;
   homeShortCode: string;
@@ -662,6 +667,17 @@ export interface SuperSameGameCombo {
   summary: string;
 }
 
+export interface SuperMultiComboCard {
+  id: string;
+  title: string;
+  legs: SuperCombinedLeg[];
+  combinedProbabilityPct: number;
+  avgProbabilityPct: number;
+  fairOdd: number;
+  firstKickoffIso?: string;
+  firstKickoffLabel: string;
+}
+
 export interface SuperCombinedTip {
   updatedAt: string;
   scopeLabel: string;
@@ -670,6 +686,7 @@ export interface SuperCombinedTip {
   multiMatchCombinedPct: number;
   multiMatchAvgPct: number;
   multiMatchFairOdd: number;
+  multiComboCards?: SuperMultiComboCard[];
   sameGameCombos: SuperSameGameCombo[];
   sourceUrl: string;
   aiEnhanced?: boolean;
@@ -738,6 +755,9 @@ export interface ParsedBetSlipResponse {
   isBetSlip: boolean;
   needsLocalOcr?: boolean;
   extractionMode?: 'vision' | 'ocr';
+  betType?: MultipleBetType;
+  uniqueMatchesCount?: number;
+  hasSameGameCombo?: boolean;
   bookmaker?: string;
   title: string;
   competition: string;

@@ -3,9 +3,8 @@ import {
   ArrowRight,
   Bookmark,
   BookmarkCheck,
-  Calendar,
-  CalendarPlus,
   Check,
+  ChevronDown,
   Clock,
   Copy,
   Cpu,
@@ -19,7 +18,6 @@ import {
   RefreshCw,
   RotateCcw,
   Share2,
-  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { MULTIPLE_COMPETITIONS } from '../lib/competitions.ts';
@@ -695,78 +693,56 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
             )}
           </div>
 
-          {!isTipMismatched && tip ? (
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              <CompetitionFlag
-                leagueSlug={tip.leagueSlug || selectedLeague}
-                competition={tip.competition}
-                size="sm"
-              />
-              <span>
-                {tip.competition} ·{' '}
-                {tipMode === 'multiple_combined'
-                  ? `${sameGameCombos.length} jogos (${combinedMultiMetrics.totalPicks} mercados)`
-                  : `${tip.legs.length} ${tip.legs.length === 1 ? 'seleção' : 'seleções'}`}{' '}
-                · Prob. combinada{' '}
-                <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                  {tipMode === 'multiple_combined'
-                    ? combinedMultiMetrics.combinedProbabilityPct
-                    : tip.combinedProbabilityPct}
-                  %
-                </span>{' '}
-                · Odd justa estimada{' '}
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  {(tipMode === 'multiple_combined'
-                    ? combinedMultiMetrics.fairOddEstimate
-                    : tip.fairOddEstimate
-                  ).toFixed(2)}
-                </span>
-                {updatedTime ? ` · Atualizado ${updatedTime}` : ''}
-              </span>
-            </p>
-          ) : (
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              <CompetitionFlag
-                leagueSlug={selectedLeague}
-                competition={activeCompOption.label}
-                size="sm"
-              />
-              <span>
-                {activeCompOption.label} · Combinada calculada pelo modelo Poisson com jogos de campeonatos de todo o mundo.
-              </span>
-            </p>
-          )}
         </div>
 
         <div className="flex flex-col gap-2 w-full xl:w-auto xl:items-end">
-          <div className="flex flex-col sm:flex-row sm:flex-wrap xl:flex-nowrap items-stretch sm:items-center gap-2 w-full xl:w-auto">
-            <div
-              role="group"
-              aria-label="Quantidade de times na múltipla"
-              className="w-full sm:w-auto grid grid-cols-4 sm:inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-1 min-h-[44px] shrink-0"
-            >
-              {([3, 4, 5, 10] as const).map((cnt) => {
-                const active = selectedCount === cnt;
-                return (
-                  <button
-                    key={cnt}
-                    type="button"
-                    onClick={() => onChangeCount(cnt)}
-                    disabled={isLoading}
-                    aria-pressed={active}
-                    className={`min-h-[36px] px-1 sm:px-2.5 rounded-lg text-[10.5px] min-[380px]:text-xs font-semibold tabular-nums whitespace-nowrap truncate transition-colors disabled:opacity-60 ${
-                      active
-                        ? 'bg-emerald-700 dark:bg-emerald-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {cnt} times
-                  </button>
-                );
-              })}
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap xl:flex-nowrap items-center gap-2 w-full xl:w-auto">
+            {/* Select: Quantidade de times */}
+            <div className="relative min-w-0">
+              <select
+                aria-label="Quantidade de times na múltipla"
+                value={selectedCount}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  onChangeCount(n === 4 || n === 5 || n === 10 ? n : 3);
+                }}
+                disabled={isLoading}
+                className="w-full min-h-[42px] pl-3 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500 transition-colors disabled:opacity-60 tabular-nums"
+              >
+                <option value={3}>3 times</option>
+                <option value={4}>4 times</option>
+                <option value={5}>5 times</option>
+                <option value={10}>10 times</option>
+              </select>
+              <ChevronDown
+                className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
             </div>
 
-            <div className="relative w-full min-w-0 sm:flex-1 sm:min-w-[200px] xl:w-[230px] xl:flex-initial">
+            {/* Select: Dia (Somente hoje / Dicas de amanhã / Todos os dias) */}
+            <div className="relative min-w-0">
+              <select
+                aria-label="Filtrar partidas por dia"
+                value={effectiveDayFilter}
+                onChange={(e) =>
+                  onChangeDayFilter(e.target.value as MultipleDayFilter)
+                }
+                disabled={isLoading}
+                className="w-full min-h-[42px] pl-3 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500 transition-colors disabled:opacity-60"
+              >
+                <option value="today">Somente hoje</option>
+                <option value="tomorrow">Dicas de amanhã</option>
+                <option value="all">Todos os dias</option>
+              </select>
+              <ChevronDown
+                className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+            </div>
+
+            {/* Select: Competição */}
+            <div className="relative col-span-2 sm:col-span-1 w-full min-w-0 sm:flex-1 sm:min-w-[190px] xl:w-[220px] xl:flex-initial">
               <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 flex items-center">
                 <CompetitionFlag
                   leagueSlug={selectedLeague}
@@ -779,7 +755,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                 value={selectedLeague}
                 onChange={(e) => onChangeLeague(e.target.value)}
                 disabled={isLoading}
-                className="w-full min-h-[44px] pl-9 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500 transition-colors disabled:opacity-60"
+                className="w-full min-h-[42px] pl-9 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500 transition-colors disabled:opacity-60"
               >
                 <optgroup label="Destaques">
                   {groupedCompetitions.destaques.map((comp) => (
@@ -818,117 +794,76 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full xl:w-auto xl:justify-end">
-            <button
-              type="button"
-              onClick={() =>
-                onChangeDayFilter(effectiveDayFilter === 'today' ? 'all' : 'today')
-              }
-              disabled={isLoading}
-              aria-pressed={effectiveDayFilter === 'today'}
-              title="Filtrar apenas partidas programadas para hoje"
-              className={`min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-75 ${
-                effectiveDayFilter === 'today'
-                  ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-700 dark:bg-emerald-600 text-white'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              <Calendar className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">Somente hoje</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                onChangeDayFilter(
-                  effectiveDayFilter === 'tomorrow' ? 'all' : 'tomorrow'
-                )
-              }
-              disabled={isLoading}
-              aria-pressed={effectiveDayFilter === 'tomorrow'}
-              title="Filtrar apenas partidas programadas para amanhã"
-              className={`min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-75 ${
-                effectiveDayFilter === 'tomorrow'
-                  ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-700 dark:bg-emerald-600 text-white'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">Dicas de amanhã</span>
-            </button>
+          {/* Format select + Icon-only Usar IA & Atualizar */}
+          <div className="flex items-center gap-2 w-full xl:w-auto xl:justify-end">
+            <div className="relative flex-1 sm:flex-initial min-w-0 sm:min-w-[180px]">
+              <select
+                aria-label="Formato da dica em Dicas quentes"
+                value={tipMode}
+                onChange={(e) =>
+                  setTipMode(e.target.value as 'multiple' | 'multiple_combined')
+                }
+                className="w-full min-h-[42px] pl-3 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500 transition-colors"
+              >
+                <option value="multiple">Múltipla</option>
+                <option value="multiple_combined">Múltipla + Comb.</option>
+              </select>
+              <ChevronDown
+                className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+            </div>
 
             <button
               type="button"
               onClick={onToggleAiTips}
               disabled={isLoading || isCalibratingAi}
               aria-pressed={aiTipsEnabled}
-              title="Calibrar as dicas com IA somente ao clicar neste botão"
-              className={`min-h-[44px] px-2.5 sm:px-3 py-2 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-70 ${
+              aria-label={
+                isCalibratingAi
+                  ? 'Analisando com IA'
+                  : aiTipsEnabled
+                    ? 'IA ativa'
+                    : 'Usar IA'
+              }
+              title={
+                isCalibratingAi
+                  ? 'Analisando com IA...'
+                  : aiTipsEnabled
+                    ? 'IA ativa — clique para desativar'
+                    : 'Calibrar as dicas com IA'
+              }
+              className={`min-h-[42px] min-w-[42px] p-2.5 rounded-xl inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-70 ${
                 aiTipsEnabled
-                  ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                  ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
               }`}
             >
-              <Cpu className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {isCalibratingAi
-                  ? 'Analisando IA...'
-                  : aiTipsEnabled
-                    ? 'IA: Ativa'
-                    : 'Usar IA'}
-              </span>
+              {isCalibratingAi ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Cpu className="w-4 h-4 shrink-0" />
+              )}
             </button>
 
             <button
               type="button"
               onClick={onRefresh}
               disabled={isLoading}
-              className="min-h-[44px] px-2.5 sm:px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
+              aria-label="Atualizar dicas quentes"
+              title="Atualizar dicas quentes"
+              className="min-h-[42px] min-w-[42px] p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-60"
             >
-              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isLoading ? 'animate-spin' : ''}`} />
-              <span>Atualizar</span>
+              <RefreshCw
+                className={`w-4 h-4 shrink-0 ${isLoading ? 'animate-spin' : ''}`}
+              />
             </button>
           </div>
         </div>
       </div>
 
-      {/* Mode Switcher: Múltipla vs Múltipla + Combinada (mesmos times) */}
-      <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div
-          role="tablist"
-          aria-label="Formato da dica em Dicas quentes"
-          className="inline-flex w-full sm:w-auto items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-1 min-h-[44px]"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tipMode === 'multiple'}
-            onClick={() => setTipMode('multiple')}
-            className={`flex-1 sm:flex-initial min-h-[36px] px-3 sm:px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-              tipMode === 'multiple'
-                ? 'bg-emerald-700 dark:bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Flame className="w-3.5 h-3.5 shrink-0" />
-            <span>Múltipla</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tipMode === 'multiple_combined'}
-            onClick={() => setTipMode('multiple_combined')}
-            className={`flex-1 sm:flex-initial min-h-[36px] px-3 sm:px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-              tipMode === 'multiple_combined'
-                ? 'bg-emerald-700 dark:bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden min-[380px]:inline">Múltipla + Combinada</span>
-            <span className="min-[380px]:hidden">Múltipla + Comb.</span>
-          </button>
-        </div>
+      {/* Mode Options Row (only shown for Múltipla + Combinada) */}
+      <div className={tipMode === 'multiple_combined' ? 'mb-4 flex flex-col sm:flex-row sm:items-center justify-end gap-2.5' : 'hidden'}>
 
         {tipMode === 'multiple_combined' && (
           <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
@@ -1111,15 +1046,6 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                       <span>Calibração IA · Situação atual e pesos por competição</span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setIsFeedbackOpen((prev) => !prev)}
-                        aria-expanded={isFeedbackOpen}
-                        className="min-h-[36px] px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white/80 dark:bg-slate-900/80 hover:bg-white dark:hover:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
-                      >
-                        <SlidersHorizontal className="w-3 h-3 shrink-0" />
-                        <span>{isFeedbackOpen ? 'Ocultar feedback e pesos' : 'Feedback e pesos'}</span>
-                      </button>
                       <button
                         type="button"
                         onClick={onRecalibrateAi}
@@ -1432,18 +1358,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
             </div>
           )}
 
-          {!isFeedbackOpen && !tip.aiEnhanced && !isCalibratingAi && !aiError && (
-            <div className="mb-3 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setIsFeedbackOpen(true)}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span>Feedback e pesos da competição</span>
-              </button>
-            </div>
-          )}
+
 
           {/* Legs / Same-Game Combined Grid */}
           {tipMode === 'multiple_combined' ? (
@@ -1531,36 +1446,58 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
                         </div>
                       </div>
 
-                      {/* Combined picks inside the same match */}
-                      <div className="space-y-1.5 pt-1">
-                        {combo.picks.map((pick, pIdx) => (
-                          <div
-                            key={`${combo.eventId}-${pick.category}-${pIdx}`}
-                            className="rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/80 px-2.5 py-2 space-y-1"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span
-                                className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${getCategoryBadgeClass(
-                                  pick.category
-                                )}`}
-                              >
-                                {pick.categoryLabel}
-                              </span>
-                              <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                                {pick.probabilityPct}% · @{pick.fairOdd.toFixed(2)}
-                              </span>
+                      {/* Combined picks connected with vertical dot-and-line style */}
+                      <div className="pt-1.5 pb-0.5">
+                        {combo.picks.map((pick, pIdx) => {
+                          const isFirst = pIdx === 0;
+                          const isLast = pIdx === combo.picks.length - 1;
+                          return (
+                            <div
+                              key={`${combo.eventId}-${pick.category}-${pIdx}`}
+                              className={`relative flex items-start gap-2.5 ${isLast ? '' : 'pb-3'}`}
+                            >
+                              <div className="relative flex flex-col items-center self-stretch w-3 shrink-0">
+                                {!isFirst && (
+                                  <span
+                                    className="absolute top-0 h-[10px] w-[1.5px] bg-slate-800/80 dark:bg-slate-300/60"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span
+                                  className="relative z-10 mt-[5px] w-2.5 h-2.5 rounded-full bg-slate-900 dark:bg-slate-100 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                {!isLast && (
+                                  <span
+                                    className="absolute top-[15px] bottom-0 w-[1.5px] bg-slate-800/80 dark:bg-slate-300/60"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </div>
+
+                              <div className="min-w-0 flex-1 flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
+                                    {pick.categoryLabel}
+                                  </div>
+                                  <p className="text-xs sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 leading-snug mt-0.5">
+                                    {pick.marketLabel}
+                                  </p>
+                                  {(pick.category === 'cards' || pick.category === 'corners') &&
+                                    pick.statHighlight && (
+                                      <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                                        {pick.statHighlight}
+                                      </p>
+                                    )}
+                                </div>
+
+                                <span className="font-mono tabular-nums text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 shrink-0 pt-0.5">
+                                  {pick.probabilityPct}% · @{pick.fairOdd.toFixed(2)}
+                                </span>
+                              </div>
                             </div>
-                            <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 leading-snug">
-                              {pick.marketLabel}
-                            </p>
-                            {(pick.category === 'cards' || pick.category === 'corners') &&
-                              pick.statHighlight && (
-                                <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                                  {pick.statHighlight}
-                                </p>
-                              )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
 
                       <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 px-2.5 py-1.5 text-[11px] tabular-nums">

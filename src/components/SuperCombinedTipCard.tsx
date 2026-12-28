@@ -4,18 +4,17 @@ import {
   Bookmark,
   BookmarkCheck,
   Check,
+  ChevronDown,
+  Clock,
   Copy,
   Cpu,
   Download,
   ExternalLink,
   Flame,
-  Layers,
-  LayoutGrid,
   Loader2,
   RefreshCw,
   Share2,
   ShieldCheck,
-  Target,
   X,
 } from 'lucide-react';
 import { CompetitionFlag } from './CompetitionFlag.tsx';
@@ -25,9 +24,11 @@ import {
   generateSuperCombinedTipPng,
   type SuperCombinedImagePayload,
 } from '../lib/shareMultipleImage.ts';
+import { buildSuperMultiComboCards } from '../lib/superComboBuilder.ts';
 import type {
   SuperCombinedLeg,
   SuperCombinedTip,
+  SuperMultiComboCard,
   SuperSameGameCombo,
 } from '../types/football.ts';
 
@@ -100,6 +101,9 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
   } | null>(null);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState(false);
+  const [expandedComboIds, setExpandedComboIds] = useState<Set<string>>(
+    () => new Set()
+  );
 
   const safeMatchIdx = useMemo(() => {
     if (!tip || tip.sameGameCombos.length === 0) return 0;
@@ -114,6 +118,42 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
     setShareFeedback(null);
     setCopiedText(false);
   }, [tip, viewMode, safeMatchIdx]);
+
+  useEffect(() => {
+    setExpandedComboIds(new Set());
+  }, [tip]);
+
+  const comboCards = useMemo<SuperMultiComboCard[]>(() => {
+    if (!tip) return [];
+    if (tip.multiComboCards && tip.multiComboCards.length >= 5) {
+      return tip.multiComboCards;
+    }
+    const generated = buildSuperMultiComboCards(
+      tip.multiMatchLegs,
+      tip.sameGameCombos
+    );
+    if (tip.multiComboCards && tip.multiComboCards.length > generated.length) {
+      return tip.multiComboCards;
+    }
+    return generated;
+  }, [tip]);
+
+  const toggleComboExpanded = (comboId: string) => {
+    setExpandedComboIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(comboId)) {
+        next.delete(comboId);
+      } else {
+        next.add(comboId);
+      }
+      return next;
+    });
+  };
+
+  const buildComboSignature = (card: SuperMultiComboCard) =>
+    `super-multi::${card.legs
+      .map((l) => `${l.homeTeam}|${l.awayTeam}|${l.marketLabel}`)
+      .join('||')}`;
 
   const updatedTime = tip?.updatedAt
     ? new Intl.DateTimeFormat('pt-BR', {
@@ -379,103 +419,67 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
             </h2>
           </div>
 
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            <span>
-              {tip?.scopeLabel ||
-                'Melhor margem entre gols +/-, ambas marcam, cartões e resultado'}
-            </span>
-            {updatedTime && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>Atualizado {updatedTime}</span>
-              </>
-            )}
-          </p>
+          {updatedTime && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+              Atualizado {updatedTime}
+            </p>
+          )}
         </div>
 
-        {/* Interactive Mode Switcher & Compact Actions */}
-        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 shrink-0 w-full xl:w-auto">
+        {/* Interactive Mode Select Menu & Icon-Only Actions */}
+        <div className="flex items-center gap-1.5 shrink-0 w-full sm:w-auto">
           {(hasSameGame || hasSameGameMulti) && hasMulti && (
-            <div
-              role="tablist"
-              aria-label="Formato da super dica combinada"
-              className={`grid ${
-                hasSameGameMulti ? 'grid-cols-3' : 'grid-cols-2'
-              } sm:inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 w-full sm:w-auto`}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveMode === 'multi'}
-                onClick={() => setViewMode('multi')}
-                className={`min-h-[34px] px-1 min-[390px]:px-2.5 py-1 rounded-lg text-[10.5px] min-[390px]:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                  effectiveMode === 'multi'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
+            <div className="relative flex-1 sm:flex-initial min-w-0">
+              <select
+                aria-label="Formato da super dica combinada"
+                value={effectiveMode}
+                onChange={(e) => setViewMode(e.target.value as SuperTipViewMode)}
+                className="w-full sm:w-auto min-h-[38px] pl-3 pr-8 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 text-xs font-semibold text-slate-800 dark:text-slate-100 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
               >
-                <Layers className="hidden min-[380px]:inline-block w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                <span className="truncate">Multi-jogos</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveMode === 'same-game'}
-                onClick={() => setViewMode('same-game')}
-                className={`min-h-[34px] px-1 min-[390px]:px-2.5 py-1 rounded-lg text-[10.5px] min-[390px]:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                  effectiveMode === 'same-game'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Target className="hidden min-[380px]:inline-block w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                <span className="truncate">Mesmo jogo</span>
-              </button>
-              {hasSameGameMulti && (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveMode === 'same-game-multi'}
-                  title="Múltipla no mesmo jogo combinada com vários jogos"
-                  onClick={() => setViewMode('same-game-multi')}
-                  className={`min-h-[34px] px-1 min-[390px]:px-2.5 py-1 rounded-lg text-[10.5px] min-[390px]:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                    effectiveMode === 'same-game-multi'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <LayoutGrid className="hidden min-[380px]:inline-block w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                  <span className="truncate">Mesmo + Vários</span>
-                </button>
-              )}
+                <option value="multi">Multi-jogos</option>
+                <option value="same-game">Mesmo jogo</option>
+                {hasSameGameMulti && (
+                  <option value="same-game-multi">Multi + Vários</option>
+                )}
+              </select>
+              <ChevronDown
+                className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
             </div>
           )}
 
-          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+          <div className="flex items-center gap-1.5 shrink-0">
             {onCalibrateAi && tip && (hasMulti || hasSameGame) && (
               <button
                 type="button"
                 onClick={onCalibrateAi}
                 disabled={isLoading || isCalibratingAi}
-                title="Consultar tabela atual, desfalques e contexto dos campeonatos com IA para minimizar riscos"
-                className={`flex-1 sm:flex-initial min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                aria-label={
+                  isCalibratingAi
+                    ? 'Calibrando com IA'
+                    : tip.aiEnhanced
+                      ? 'Recalibrar com IA'
+                      : 'Calibrar com IA'
+                }
+                title={
+                  isCalibratingAi
+                    ? 'Calibrando com IA...'
+                    : tip.aiEnhanced
+                      ? 'Recalibrar com IA'
+                      : 'Calibrar com IA'
+                }
+                className={`min-h-[38px] min-w-[38px] p-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-60 ${
                   tip.aiEnhanced
-                    ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/80'
-                    : 'border-emerald-700 dark:border-emerald-600 bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/70'
+                    : 'bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white'
                 }`}
               >
                 {isCalibratingAi ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 ) : (
-                  <Cpu className="w-3.5 h-3.5 shrink-0" />
+                  <Cpu className="w-4 h-4 shrink-0" />
                 )}
-                <span>
-                  {isCalibratingAi
-                    ? 'Calibrando IA...'
-                    : tip.aiEnhanced
-                      ? 'Recalibrar IA'
-                      : 'Calibrar com IA'}
-                </span>
               </button>
             )}
 
@@ -483,13 +487,13 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
               type="button"
               onClick={onRefresh}
               disabled={isLoading || isCalibratingAi}
+              aria-label="Atualizar dados da Super Dica Combinada"
               title="Atualizar dados da Super Dica Combinada"
-              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+              className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-60"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 shrink-0 ${isLoading ? 'animate-spin' : ''}`}
+                className={`w-4 h-4 shrink-0 ${isLoading ? 'animate-spin' : ''}`}
               />
-              <span>Atualizar</span>
             </button>
           </div>
         </div>
@@ -551,42 +555,44 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
         </div>
       ) : (
         <>
-          {/* Clean Hairline KPI Summary Strip (Single Elevation, Zero Pills) */}
+          {/* Compact Hairline KPI Summary Strip (Single Elevation, Zero Pills) */}
           {summaryStats && (
-            <div className="px-4 sm:px-5 py-3 bg-slate-50/60 dark:bg-slate-950/40 grid grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-2.5">
-              <div className="min-w-0">
-                <div className="text-xs text-slate-500 dark:text-slate-400">
+            <div className="px-3 sm:px-4 py-2 bg-slate-50/70 dark:bg-slate-950/40 border-y border-slate-100 dark:border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1.5">
+              <div className="min-w-0 flex items-baseline justify-between sm:block gap-1.5">
+                <div className="text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
                   Margem combinada
                 </div>
-                <div className="mt-0.5 font-mono tabular-nums text-xl sm:text-2xl font-bold text-emerald-700 dark:text-emerald-400 leading-tight">
+                <div className="font-mono tabular-nums text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-400 leading-tight shrink-0">
                   {summaryStats.combinedPct}%
                 </div>
               </div>
 
-              <div className="min-w-0">
-                <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Média de acerto / mercado
+              <div className="min-w-0 flex items-baseline justify-between sm:block gap-1.5">
+                <div className="text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                  Média de acerto
                 </div>
-                <div className="mt-0.5 font-mono tabular-nums text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                <div className="font-mono tabular-nums text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-tight shrink-0">
                   {summaryStats.avgPct}%
                 </div>
               </div>
 
-              <div className="min-w-0">
-                <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Odd justa estimada
+              <div className="min-w-0 flex items-baseline justify-between sm:block gap-1.5">
+                <div className="text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                  Odd justa
                 </div>
-                <div className="mt-0.5 font-mono tabular-nums text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                <div className="font-mono tabular-nums text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-tight shrink-0">
                   {summaryStats.fairOdd.toFixed(2)}x
                 </div>
               </div>
 
-              <div className="min-w-0">
-                <div className="text-xs text-slate-500 dark:text-slate-400">
+              <div className="min-w-0 flex items-baseline justify-between sm:block gap-1.5">
+                <div className="text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
                   Composição
                 </div>
-                <div className="mt-0.5 text-sm sm:text-base font-semibold text-slate-800 dark:text-slate-200 leading-tight pt-0.5 truncate">
-                  {summaryStats.marketsLabel}
+                <div className="text-xs sm:text-[13px] font-semibold text-slate-800 dark:text-slate-200 leading-tight truncate tabular-nums">
+                  {effectiveMode === 'multi' && comboCards.length > 0
+                    ? `${comboCards.length} dicas · 4 jogos`
+                    : summaryStats.marketsLabel}
                 </div>
               </div>
             </div>
@@ -656,119 +662,309 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
             </div>
           )}
 
-          {/* MODE 1: MULTI-MATCH SUPER COMBINADA (Reference Card Layout) */}
+          {/* MODE 1: MULTI-MATCH SUPER COMBINADAS (>4 dicas de 4 composições em cards ocultos/colapsáveis) */}
           {effectiveMode === 'multi' && (
-            <div className="p-3 sm:p-5 bg-slate-100/70 dark:bg-slate-950/60">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {tip.multiMatchLegs.map((leg, idx) => {
-                  const meta = formatCardMeta(leg.competition, leg.dateLabel);
-                  return (
+            <div className="p-2.5 sm:p-4 bg-slate-100/70 dark:bg-slate-950/60 space-y-2.5">
+              {comboCards.map((card, cardIdx) => {
+                const isExpanded = expandedComboIds.has(card.id);
+                const sig = buildComboSignature(card);
+                const isCardSaved = savedSignatures.has(sig);
+                const oddFormula = card.legs
+                  .map((l) => l.fairOdd.toFixed(2))
+                  .join(' × ');
+                const uniqueComps = Array.from(
+                  new Map(
+                    card.legs.map((l) => [
+                      l.leagueSlug || l.competition,
+                      { leagueSlug: l.leagueSlug, competition: l.competition },
+                    ])
+                  ).values()
+                );
+
+                return (
+                  <div
+                    key={card.id}
+                    className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden transition-colors"
+                  >
                     <button
-                      key={`${leg.eventId || idx}-${leg.category}-${leg.marketLabel}`}
                       type="button"
-                      onClick={() => onSelectLeg(leg)}
-                      aria-label={`${leg.competition}: ${leg.homeTeam} × ${leg.awayTeam} — ${leg.marketLabel}`}
-                      className="w-full text-left rounded-[20px] border border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-400/80 dark:hover:border-emerald-700/80 shadow-[0_2px_10px_rgba(15,23,42,0.05)] dark:shadow-none hover:shadow-[0_4px_14px_rgba(15,23,42,0.08)] overflow-hidden flex flex-col justify-between transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleComboExpanded(card.id)}
+                      className="w-full text-left px-3.5 sm:px-4 py-2.5 sm:py-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600/40"
                     >
-                      <div className="px-4 pt-3.5 pb-3.5 space-y-3 w-full">
-                        {/* Top metadata row: Flag + Uppercase Competition | Date, Time */}
-                        <div className="flex items-center justify-between gap-2.5 min-w-0">
-                          <span className="inline-flex items-center gap-2 min-w-0">
-                            <CompetitionFlag
-                              leagueSlug={leg.leagueSlug}
-                              competition={leg.competition}
-                              size="sm"
-                            />
-                            <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400 truncate">
-                              {meta.competition}
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          {/* Title + inline unboxed metadata */}
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {cardIdx + 1}. {card.title}
                             </span>
-                          </span>
-                          <span
-                            className={`inline-flex items-center gap-1.5 text-[11px] font-medium tabular-nums shrink-0 whitespace-nowrap ${
-                              meta.isLive
-                                ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                                : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            {meta.isLive && (
-                              <span
-                                className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse shrink-0"
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>{meta.dateLabel}</span>
-                          </span>
-                        </div>
+                            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                              {card.legs.length} {card.legs.length === 1 ? 'jogo' : 'jogos'}
+                            </span>
+                            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                              {card.combinedProbabilityPct}% acerto
+                            </span>
+                            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                              <Clock className="w-3 h-3 shrink-0" />
+                              <span>Início {card.firstKickoffLabel}</span>
+                            </span>
+                          </div>
 
-                        {/* Middle match row: Overlapping circular crests + Home vs Away */}
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="flex items-center shrink-0">
-                            <div className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shadow-[0_1px_4px_rgba(15,23,42,0.08)] flex items-center justify-center p-1 overflow-hidden">
-                              <TeamCrest
-                                name={leg.homeTeam}
-                                shortCode={leg.homeShortCode}
-                                primaryColor={leg.homeColor || '#0F766E'}
-                                secondaryColor="#FFFFFF"
-                                logoUrl={leg.homeLogoUrl}
-                                size="sm"
-                              />
+                          {/* Team Crests + Competition Flags + Odds Calculation */}
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-0.5">
+                            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                              {/* Grouped match team crests */}
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {card.legs.map((leg, lIdx) => (
+                                  <div
+                                    key={`${card.id}-crest-${leg.eventId || lIdx}-${lIdx}`}
+                                    title={`${leg.homeTeam} vs ${leg.awayTeam} (${leg.competition})`}
+                                    className="flex items-center shrink-0"
+                                  >
+                                    <div className="w-6 h-6 rounded-full bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center p-0.5 overflow-hidden">
+                                      <TeamCrest
+                                        name={leg.homeTeam}
+                                        shortCode={leg.homeShortCode}
+                                        primaryColor={leg.homeColor || '#0F766E'}
+                                        secondaryColor="#FFFFFF"
+                                        logoUrl={leg.homeLogoUrl}
+                                        size="xs"
+                                      />
+                                    </div>
+                                    <div className="-ml-2 w-6 h-6 rounded-full bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 ring-1 ring-white dark:ring-slate-900 flex items-center justify-center p-0.5 overflow-hidden">
+                                      <TeamCrest
+                                        name={leg.awayTeam}
+                                        shortCode={leg.awayShortCode}
+                                        primaryColor={leg.awayColor || '#1D4ED8'}
+                                        secondaryColor="#FFFFFF"
+                                        logoUrl={leg.awayLogoUrl}
+                                        size="xs"
+                                      />
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+
+                              {/* Competition flags */}
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {uniqueComps.slice(0, 4).map((comp) => (
+                                  <span
+                                    key={comp.leagueSlug || comp.competition}
+                                    title={comp.competition}
+                                    className="inline-flex items-center shrink-0"
+                                  >
+                                    <CompetitionFlag
+                                      leagueSlug={comp.leagueSlug}
+                                      competition={comp.competition}
+                                      size="sm"
+                                    />
+                                  </span>
+                                ))}
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[160px] sm:max-w-[220px]">
+                                  {uniqueComps.length === 1
+                                    ? uniqueComps[0].competition
+                                    : `${uniqueComps.length} competições`}
+                                </span>
+                              </div>
                             </div>
-                            <div className="-ml-3 w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 ring-2 ring-white dark:ring-slate-900 shadow-[0_1px_4px_rgba(15,23,42,0.08)] flex items-center justify-center p-1 overflow-hidden">
-                              <TeamCrest
-                                name={leg.awayTeam}
-                                shortCode={leg.awayShortCode}
-                                primaryColor={leg.awayColor || '#1D4ED8'}
-                                secondaryColor="#FFFFFF"
-                                logoUrl={leg.awayLogoUrl}
-                                size="sm"
-                              />
+
+                            {/* Odds multiplication formula */}
+                            <div className="font-mono tabular-nums text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 leading-tight break-words sm:text-right shrink-0">
+                              <span className="text-slate-400 dark:text-slate-500">
+                                {oddFormula}
+                              </span>
+                              <span className="mx-1 text-slate-400 dark:text-slate-500">=</span>
+                              <span className="font-bold text-slate-900 dark:text-slate-100">
+                                {card.fairOdd.toFixed(2)}x
+                              </span>
                             </div>
                           </div>
-
-                          <div className="min-w-0 flex-1 text-[14px] sm:text-[15px] leading-snug font-semibold text-slate-900 dark:text-slate-100">
-                            <span>{leg.homeTeam}</span>
-                            <span className="font-normal text-slate-400 dark:text-slate-500 mx-1.5">
-                              vs
-                            </span>
-                            <span>{leg.awayTeam}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Bottom footer strip: Category + Tip | Odd stacked above Prob. */}
-                      <div className="w-full bg-slate-50/60 dark:bg-slate-950/30 px-4 py-2.5 flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-slate-400 dark:text-slate-500 leading-tight truncate">
-                            {leg.category}
-                          </div>
-                          <div className="text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-slate-100 leading-snug mt-0.5">
-                            {leg.marketLabel}
-                          </div>
                         </div>
 
-                        <div className="flex flex-col items-stretch gap-1 shrink-0 w-[92px] sm:w-[100px]">
-                          <div className="min-h-[26px] px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-1.5 tabular-nums">
-                            <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
-                              Odd
-                            </span>
-                            <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
-                              {leg.fairOdd.toFixed(2)}
-                            </span>
-                          </div>
-                          <div className="min-h-[26px] px-2 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-between gap-1.5 tabular-nums">
-                            <span className="text-[10px] font-semibold text-emerald-700/80 dark:text-emerald-400/80">
-                              Prob.
-                            </span>
-                            <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                              {leg.probabilityPct}%
-                            </span>
-                          </div>
-                        </div>
+                        <ChevronDown
+                          className={`w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0 mt-0.5 transition-transform duration-200 ${
+                            isExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
                       </div>
                     </button>
-                  );
-                })}
-              </div>
+
+                    {isExpanded && (
+                      <div className="border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/55 dark:bg-slate-950/35 p-2.5 sm:p-3 space-y-2.5">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          {card.legs.map((leg, idx) => {
+                            const meta = formatCardMeta(leg.competition, leg.dateLabel);
+                            return (
+                              <button
+                                key={`${card.id}-${leg.eventId || idx}-${leg.category}-${leg.marketLabel}`}
+                                type="button"
+                                onClick={() => onSelectLeg(leg)}
+                                aria-label={`${leg.competition}: ${leg.homeTeam} × ${leg.awayTeam} — ${leg.marketLabel}`}
+                                className="w-full text-left rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-400/80 dark:hover:border-emerald-700/80 overflow-hidden flex flex-col justify-between transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40"
+                              >
+                                <div className="px-3 pt-2.5 pb-2 space-y-2 w-full">
+                                  <div className="flex items-center justify-between gap-2 min-w-0">
+                                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                                      <CompetitionFlag
+                                        leagueSlug={leg.leagueSlug}
+                                        competition={leg.competition}
+                                        size="sm"
+                                      />
+                                      <span className="text-[10px] font-medium uppercase tracking-[0.05em] text-slate-500 dark:text-slate-400 truncate">
+                                        {meta.competition}
+                                      </span>
+                                    </span>
+                                    <span
+                                      className={`inline-flex items-center gap-1 text-[10px] font-medium tabular-nums shrink-0 whitespace-nowrap ${
+                                        meta.isLive
+                                          ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                          : 'text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {meta.isLive && (
+                                        <span
+                                          className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      <span>{meta.dateLabel}</span>
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="flex items-center shrink-0">
+                                      <div className="w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center p-0.5 overflow-hidden">
+                                        <TeamCrest
+                                          name={leg.homeTeam}
+                                          shortCode={leg.homeShortCode}
+                                          primaryColor={leg.homeColor || '#0F766E'}
+                                          secondaryColor="#FFFFFF"
+                                          logoUrl={leg.homeLogoUrl}
+                                          size="xs"
+                                        />
+                                      </div>
+                                      <div className="-ml-2.5 w-8 h-8 rounded-full bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 ring-2 ring-white dark:ring-slate-900 flex items-center justify-center p-0.5 overflow-hidden">
+                                        <TeamCrest
+                                          name={leg.awayTeam}
+                                          shortCode={leg.awayShortCode}
+                                          primaryColor={leg.awayColor || '#1D4ED8'}
+                                          secondaryColor="#FFFFFF"
+                                          logoUrl={leg.awayLogoUrl}
+                                          size="xs"
+                                        />
+                                      </div>
+                                    </div>
+                                    <div className="min-w-0 flex-1 text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                                      <span>{leg.homeTeam}</span>
+                                      <span className="font-normal text-slate-400 dark:text-slate-500 mx-1">
+                                        vs
+                                      </span>
+                                      <span>{leg.awayTeam}</span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="w-full bg-slate-50/70 dark:bg-slate-950/35 px-3 py-2 flex items-center justify-between gap-2.5 border-t border-slate-100 dark:border-slate-800/70">
+                                  <div className="min-w-0">
+                                    <div className="text-[10px] font-medium uppercase tracking-[0.05em] text-slate-400 dark:text-slate-500 leading-tight truncate">
+                                      {leg.categoryLabel || leg.category}
+                                    </div>
+                                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                                      {leg.marketLabel}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-xs">
+                                    <span className="font-bold text-slate-900 dark:text-slate-100">
+                                      @{leg.fairOdd.toFixed(2)}
+                                    </span>
+                                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                                      ·
+                                    </span>
+                                    <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                      {leg.probabilityPct}%
+                                    </span>
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                            Média {card.avgProbabilityPct}% · Odd justa {card.fairOdd.toFixed(2)}x ({oddFormula})
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <a
+                              href={`https://wa.me/?text=${encodeURIComponent(
+                                buildSuperCombinedWhatsappText({
+                                  mode: 'multi',
+                                  scopeLabel: tip.scopeLabel,
+                                  updatedAt: tip.updatedAt,
+                                  legs: card.legs,
+                                  sameGame: null,
+                                  combinedProbabilityPct: card.combinedProbabilityPct,
+                                  avgProbabilityPct: card.avgProbabilityPct,
+                                  fairOddEstimate: card.fairOdd,
+                                  whatsappHeaderTitle: `Super Dica Combinada · ${card.title}`,
+                                })
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                            >
+                              <Share2 className="w-3 h-3 shrink-0" />
+                              <span>WhatsApp</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSaveToHistory({
+                                  mode: 'multi',
+                                  signature: sig,
+                                  title: `${card.title} (${card.legs.length} jogos)`,
+                                  leagueSlug: 'world',
+                                  legs: card.legs,
+                                  combinedProbabilityPct: card.combinedProbabilityPct,
+                                  fairOddEstimate: card.fairOdd,
+                                  isTodaySlate: tip.isTodaySlate,
+                                })
+                              }
+                              className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                                isCardSaved
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                                  : 'bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white'
+                              }`}
+                            >
+                              {isCardSaved ? (
+                                <>
+                                  <BookmarkCheck className="w-3 h-3 shrink-0" />
+                                  <span>Salva</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Bookmark className="w-3 h-3 shrink-0" />
+                                  <span>Salvar</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -901,41 +1097,59 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                     </div>
                   </div>
 
-                  {/* Tips list in soft footer surface */}
-                  <div className="bg-slate-50/60 dark:bg-slate-950/30 px-4 py-2.5 space-y-2">
-                    {activeSameGame.picks.map((pick, idx) => (
-                      <div
-                        key={`${pick.category}-${pick.marketLabel}-${idx}`}
-                        className="flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-slate-400 dark:text-slate-500 leading-tight truncate">
-                            {pick.category}
+                  {/* Tips list connected with vertical dot-and-line style */}
+                  <div className="bg-slate-50/60 dark:bg-slate-950/30 px-4 py-3">
+                    {activeSameGame.picks.map((pick, idx) => {
+                      const isFirst = idx === 0;
+                      const isLast = idx === activeSameGame.picks.length - 1;
+                      return (
+                        <div
+                          key={`${pick.category}-${pick.marketLabel}-${idx}`}
+                          className={`relative flex items-start gap-3 ${isLast ? '' : 'pb-3'}`}
+                        >
+                          <div className="relative flex flex-col items-center self-stretch w-3 shrink-0">
+                            {!isFirst && (
+                              <span
+                                className="absolute top-0 h-[10px] w-[1.5px] bg-slate-800/80 dark:bg-slate-300/60"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span
+                              className="relative z-10 mt-[5px] w-2.5 h-2.5 rounded-full bg-slate-900 dark:bg-slate-100 shrink-0"
+                              aria-hidden="true"
+                            />
+                            {!isLast && (
+                              <span
+                                className="absolute top-[15px] bottom-0 w-[1.5px] bg-slate-800/80 dark:bg-slate-300/60"
+                                aria-hidden="true"
+                              />
+                            )}
                           </div>
-                          <div className="text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-slate-100 leading-snug mt-0.5">
-                            {pick.marketLabel}
+
+                          <div className="min-w-0 flex-1 flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight truncate">
+                                {pick.categoryLabel || pick.category}
+                              </div>
+                              <div className="text-xs sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 leading-snug mt-0.5">
+                                {pick.marketLabel}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-xs pt-0.5">
+                              <span className="font-bold text-slate-800 dark:text-slate-200">
+                                @{pick.fairOdd.toFixed(2)}
+                              </span>
+                              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                {pick.probabilityPct}%
+                              </span>
+                            </div>
                           </div>
                         </div>
-                        <div className="flex flex-col items-stretch gap-1 shrink-0 w-[92px] sm:w-[100px]">
-                          <div className="min-h-[26px] px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-1.5 tabular-nums">
-                            <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
-                              Odd
-                            </span>
-                            <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200">
-                              {pick.fairOdd.toFixed(2)}
-                            </span>
-                          </div>
-                          <div className="min-h-[26px] px-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-between gap-1.5 tabular-nums">
-                            <span className="text-[10px] font-semibold text-emerald-700/80 dark:text-emerald-400/80">
-                              Prob.
-                            </span>
-                            <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                              {pick.probabilityPct}%
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1041,40 +1255,58 @@ export const SuperCombinedTipCard: React.FC<SuperCombinedTipCardProps> = ({
                         </div>
                       </div>
 
-                      <div className="bg-slate-50/60 dark:bg-slate-950/30 px-4 py-2.5 space-y-2">
-                        {combo.picks.map((pick, pIdx) => (
-                          <div
-                            key={`${combo.eventId}-${pick.category}-${pick.marketLabel}-${pIdx}`}
-                            className="flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-slate-400 dark:text-slate-500 leading-tight truncate">
-                                {pick.category}
+                      <div className="bg-slate-50/60 dark:bg-slate-950/30 px-4 py-3">
+                        {combo.picks.map((pick, pIdx) => {
+                          const isFirst = pIdx === 0;
+                          const isLast = pIdx === combo.picks.length - 1;
+                          return (
+                            <div
+                              key={`${combo.eventId}-${pick.category}-${pick.marketLabel}-${pIdx}`}
+                              className={`relative flex items-start gap-3 ${isLast ? '' : 'pb-3'}`}
+                            >
+                              <div className="relative flex flex-col items-center self-stretch w-3 shrink-0">
+                                {!isFirst && (
+                                  <span
+                                    className="absolute top-0 h-[10px] w-[1.5px] bg-slate-800/80 dark:bg-slate-300/60"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span
+                                  className="relative z-10 mt-[5px] w-2.5 h-2.5 rounded-full bg-slate-900 dark:bg-slate-100 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                {!isLast && (
+                                  <span
+                                    className="absolute top-[15px] bottom-0 w-[1.5px] bg-slate-800/80 dark:bg-slate-300/60"
+                                    aria-hidden="true"
+                                  />
+                                )}
                               </div>
-                              <div className="text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-slate-100 leading-snug mt-0.5">
-                                {pick.marketLabel}
+
+                              <div className="min-w-0 flex-1 flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight truncate">
+                                    {pick.categoryLabel || pick.category}
+                                  </div>
+                                  <div className="text-xs sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 leading-snug mt-0.5">
+                                    {pick.marketLabel}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-xs pt-0.5">
+                                  <span className="font-bold text-slate-800 dark:text-slate-200">
+                                    @{pick.fairOdd.toFixed(2)}
+                                  </span>
+                                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                                    ·
+                                  </span>
+                                  <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                    {pick.probabilityPct}%
+                                  </span>
+                                </div>
                               </div>
                             </div>
-                            <div className="flex flex-col items-stretch gap-1 shrink-0 w-[92px] sm:w-[100px]">
-                              <div className="min-h-[26px] px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-1.5 tabular-nums">
-                                <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
-                                  Odd
-                                </span>
-                                <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200">
-                                  {pick.fairOdd.toFixed(2)}
-                                </span>
-                              </div>
-                              <div className="min-h-[26px] px-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-between gap-1.5 tabular-nums">
-                                <span className="text-[10px] font-semibold text-emerald-700/80 dark:text-emerald-400/80">
-                                  Prob.
-                                </span>
-                                <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                                  {pick.probabilityPct}%
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   );

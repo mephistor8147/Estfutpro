@@ -1,4 +1,5 @@
 import type {
+  MultipleBetType,
   MultipleLegStatus,
   MultipleTipStatus,
   ParsedBetSlipLeg,
@@ -53,7 +54,15 @@ const KNOWN_COMPETITIONS: { pattern: RegExp; label: string }[] = [
 ];
 
 const NON_MATCH_LINE_REGEX =
-  /\b(valor|aposta|apostado|stake|retorno|ganho|ganhos|pagamento|premio|pr[eê]mio|cotacao|cotac[aã]o|cota[cç][oõ]es|odd\s*total|odds?\s*totais|bilhete|cupom|comprovante|codigo|c[oó]digo|progresso|cliente|agente|suas?\s*sele[cç][oõ]es|multipla|m[uú]ltipla|simples|combinada|encerrar|cash\s*out|vencedor\s*do\s*(?:encontro|jogo|partida)|resultado\s*(?:final|do\s*jogo|exato)?|ambas?|ambos|marcam|marcar|btts|mais\s*de|menos\s*de|acima\s*de|abaixo\s*de|total\s*de\s*gols?|gols?|dupla\s*chance|hip[oó]tese\s*dupla|empate\s*anula|draw\s*no\s*bet|escanteio|escanteios|cart[aã]o|cart[oõ]es|handicap|asi[aá]tico|tempo\s*regulamentar|intervalo|finaliza[cç]|chutes?|impedimentos?|em\s*aberto|aberto|aberta|pendente|resolvida|finalizada|ganha|perdida|cancelada|adiada|anulada|reembolsada|brasileir[aã]o|premier\s*league|champions\s*league|libertadores|la\s*liga|bundesliga|ligue\s*1|stars\s*league|liga\s*profissional|botola\s*pro|divis[aã]o)\b/i;
+  /\b(valor|aposta|apostado|stake|retorno|ganho|ganhos|pagamento|premio|pr[eê]mio|cotacao|cotac[aã]o|cota[cç][oõ]es|odd\s*total|odds?\s*totais|bilhete|cupom|comprovante|codigo|c[oó]digo|progresso|cliente|agente|suas?\s*sele[cç][oõ]es|multipla|m[uú]ltipla|simples|combinada|combina[cç][aã]o|criar\s*aposta|bet\s*builder|mesmo\s*jogo|same\s*game|\bsgp\b|encerrar|cash\s*out|vencedor\s*do\s*(?:encontro|jogo|partida)|resultado\s*(?:final|do\s*jogo|exato)?|ambas?|ambos|marcam|marcar|btts|mais\s*de|menos\s*de|acima\s*de|abaixo\s*de|total\s*de\s*gols?|gols?|dupla\s*chance|hip[oó]tese\s*dupla|empate\s*anula|draw\s*no\s*bet|escanteio|escanteios|cart[aã]o|cart[oõ]es|handicap|asi[aá]tico|tempo\s*regulamentar|intervalo|finaliza[cç]|chutes?|impedimentos?|em\s*aberto|aberto|aberta|pendente|resolvida|finalizada|ganha|perdida|cancelada|adiada|anulada|reembolsada|brasileir[aã]o|premier\s*league|champions\s*league|libertadores|la\s*liga|bundesliga|ligue\s*1|stars\s*league|liga\s*profissional|botola\s*pro|divis[aã]o)\b/i;
+
+const COMBO_HEADER_LINE_REGEX =
+  /^(?:criar\s*aposta|aposta\s*combinada|combinada|combina[cç][aã]o|bet\s*builder|mesmo\s*jogo|same\s*game\s*(?:parlay|multi)?|m[uú]ltipla\s*no\s*mesmo\s*jogo|sgp|super\s*combinada|personalizada)\b[:\s\-·•|]*$/i;
+
+const MARKET_HEADER_ONLY_REGEX =
+  /^(?:vencedor\s*(?:do\s*(?:encontro|jogo|partida))?|resultado\s*(?:final|do\s*jogo|no\s*tempo\s*regulamentar)?|total\s*de\s*gols?|ambas?\s*(?:as\s*equipes\s*|os\s*times\s*)?marcam|dupla\s*chance|hip[oó]tese\s*dupla|empate\s*anula(?:\s*a\s*aposta)?|draw\s*no\s*bet|1x2|sele[cç][aã]o|palpite|mercado|mercados)$/i;
+
+const MAX_SLIP_LEGS = 20;
 
 const NON_TEAM_EXACT = new Set([
   'sim',
@@ -112,20 +121,33 @@ function makeShortCode(name: string): string {
 function toTitleCaseClub(raw: string): string {
   const cleaned = raw
     .replace(/^[\d.)\-•*·\[\]()]+\s*/, '')
-    .replace(/\s*[\d:;.,\-•*·\[\]()]+$/, '')
+    .replace(/\s*[:;.,\-•*·\[\]()]+$/, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!cleaned) return '';
+  // Strip trailing isolated single-digit noise or large stray numbers, but keep real club suffixes (04, 05, 96, 98, 1899, 1904, etc.)
+  const cleanedWithClubSuffix = cleaned.replace(
+    /\s+(\d{1,5})$/,
+    (_full, digits: string) =>
+      /^(?:04|05|06|07|08|09|1860|1899|1900|1901|1903|1904|1905|1907|1908|1909|1910|1912|1920|1948|1960|1998|96|98)$/.test(
+        digits
+      )
+        ? ` ${digits}`
+        : ''
+  );
+
+  if (!cleanedWithClubSuffix) return '';
 
   // If OCR returned ALL CAPS, convert cleanly to Title Case keeping common acronyms
-  const isAllUpper = cleaned === cleaned.toUpperCase() && /[A-Z]/.test(cleaned);
-  if (!isAllUpper) return cleaned;
+  const isAllUpper =
+    cleanedWithClubSuffix === cleanedWithClubSuffix.toUpperCase() &&
+    /[A-Z]/.test(cleanedWithClubSuffix);
+  if (!isAllUpper) return cleanedWithClubSuffix;
 
   const keepUpper = new Set(['FC', 'SC', 'EC', 'CR', 'AC', 'SE', 'CA', 'CF', 'RB', 'PSG', 'CSA', 'CRB', 'ABC', 'AVAI']);
   const keepLower = new Set(['de', 'da', 'do', 'dos', 'das', 'e', 'del', 'la']);
 
-  return cleaned
+  return cleanedWithClubSuffix
     .split(' ')
     .map((word, idx) => {
       if (keepUpper.has(word)) return word;
@@ -411,6 +433,325 @@ export function normalizeParsedMarketLabel(
   return cleaned || original;
 }
 
+function looksLikeConcreteMarket(
+  raw: string,
+  homeTeam: string,
+  awayTeam: string
+): boolean {
+  const norm = normalizeForMatch(stripStatusAndOddsTokens(raw));
+  if (!norm || norm.length < 2) return false;
+  if (COMBO_HEADER_LINE_REGEX.test(norm) || MARKET_HEADER_ONLY_REGEX.test(norm)) {
+    return false;
+  }
+  const homeNorm = normalizeForMatch(homeTeam);
+  const awayNorm = normalizeForMatch(awayTeam);
+
+  if (
+    /(mais\s*de|menos\s*de|acima\s*de|abaixo\s*de|over|under)\s*[0-9]+(?:[.,]5)?/.test(norm) ||
+    /(ambas?\s*(?:as\s*equipes\s*|os\s*times\s*)?marcam|ambos?\s*(?:os\s*times\s*)?marcam|btts|\bgg\b|\bng\b)/.test(norm) ||
+    /(dupla\s*chance|hipotese\s*dupla|ou\s*empate|empate\s*ou|\b1x\b|\bx2\b|\b12\b|sem\s*empate)/.test(norm) ||
+    /(empate\s*anula|empate\s*devolve|draw\s*no\s*bet|\bdnb\b)/.test(norm) ||
+    /(escanteio|corner|cartao|cartoes|card|chute|finalizac|impedimento|falta|handicap|asiatic|jogador|marcar\s+a\s+qualquer|para\s+marcar|placar\s+exato|resultado\s+exato)/.test(norm) ||
+    /(vitoria|vence|vencedor|para\s*vencer|para\s*ganhar|resultado\s*final)/.test(norm) ||
+    /^(?:casa|fora|mandante|visitante|home|away|empate|draw|1|x|2)$/.test(norm) ||
+    (homeNorm.length >= 3 && norm.includes(homeNorm)) ||
+    (awayNorm.length >= 3 && norm.includes(awayNorm))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function splitCombinedMarketSelections(
+  rawMarket: string,
+  homeTeam: string,
+  awayTeam: string
+): string[] {
+  const input = String(rawMarket || '').replace(/\r/g, '\n').trim();
+  if (!input) return [];
+
+  // Do not split simple single-market strings like "Dupla chance: Time ou Empate"
+  const primaryParts = input
+    .split(/\n+|\s*;\s*|\s*[•·]\s*|\s+\|\s+|\s+\+\s+/)
+    .map((p) => p.replace(/^[-*]\s+/, '').trim())
+    .filter((p) => p.length > 0 && !COMBO_HEADER_LINE_REGEX.test(normalizeForMatch(p)));
+
+  const expanded: string[] = [];
+  for (const part of primaryParts) {
+    // Strip leading "Criar Aposta:" prefix if attached inline
+    const cleanedPart = part
+      .replace(/^(?:criar\s*aposta|bet\s*builder|aposta\s*combinada|combinada|sgp)\s*[:\-–—]\s*/i, '')
+      .trim();
+    if (!cleanedPart) continue;
+
+    // Split on " e " ONLY when BOTH sides are concrete distinct betting markets
+    if (/\s+e\s+/i.test(cleanedPart)) {
+      const andParts = cleanedPart
+        .split(/\s+e\s+/i)
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0);
+      if (
+        andParts.length >= 2 &&
+        andParts.every((p) => looksLikeConcreteMarket(p, homeTeam, awayTeam))
+      ) {
+        expanded.push(...andParts);
+        continue;
+      }
+    }
+
+    expanded.push(cleanedPart);
+  }
+
+  return expanded
+    .map((sel) => normalizeParsedMarketLabel(sel, homeTeam, awayTeam))
+    .filter((label) => {
+      const n = normalizeForMatch(label);
+      return Boolean(n && !COMBO_HEADER_LINE_REGEX.test(n) && !MARKET_HEADER_ONLY_REGEX.test(n));
+    });
+}
+
+export interface BetSlipClassification {
+  betType: MultipleBetType;
+  uniqueMatchesCount: number;
+  totalSelectionsCount: number;
+  comboMatchesCount: number;
+  hasSameGameCombo: boolean;
+  isMultipleWithCombo: boolean;
+  isPureSgp: boolean;
+  modeLabel: string;
+}
+
+export function classifyBetSlipLegs(
+  legs: ReadonlyArray<{ homeTeam: string; awayTeam: string }>
+): BetSlipClassification {
+  const counts = new Map<string, number>();
+  for (const leg of legs) {
+    const h = normalizeForMatch(leg.homeTeam);
+    const a = normalizeForMatch(leg.awayTeam);
+    if (!h || !a) continue;
+    const key = `${h}::${a}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  const uniqueMatchesCount = counts.size;
+  const totalSelectionsCount = legs.length;
+  let comboMatchesCount = 0;
+  for (const count of counts.values()) {
+    if (count >= 2) comboMatchesCount += 1;
+  }
+
+  const hasSameGameCombo = comboMatchesCount > 0;
+  const isMultipleWithCombo = uniqueMatchesCount >= 2 && hasSameGameCombo;
+  const isPureSgp = uniqueMatchesCount === 1 && hasSameGameCombo;
+
+  const betType: MultipleBetType =
+    totalSelectionsCount <= 1
+      ? 'single'
+      : isPureSgp
+        ? 'sgp'
+        : 'multiple';
+
+  const modeLabel = isMultipleWithCombo
+    ? 'Múltipla + Combinada'
+    : isPureSgp
+      ? 'Combinada (Criar Aposta)'
+      : uniqueMatchesCount >= 2
+        ? 'Múltipla'
+        : 'Aposta simples';
+
+  return {
+    betType,
+    uniqueMatchesCount,
+    totalSelectionsCount,
+    comboMatchesCount,
+    hasSameGameCombo,
+    isMultipleWithCombo,
+    isPureSgp,
+    modeLabel,
+  };
+}
+
+interface ExtractedBlockSelection {
+  marketLabel: string;
+  odd: number;
+  status: MultipleLegStatus;
+}
+
+function extractSelectionsFromBlock(
+  lines: string[],
+  homeTeam: string,
+  awayTeam: string
+): ExtractedBlockSelection[] {
+  const results: ExtractedBlockSelection[] = [];
+  const seenMarkets = new Set<string>();
+  const blockStatus = detectStatusInText(lines.join(' '));
+  let pendingHeader: string | null = null;
+
+  const pushSelection = (
+    rawMarket: string,
+    lineOdd: number,
+    lineStatus: MultipleLegStatus
+  ) => {
+    const normalized = normalizeParsedMarketLabel(rawMarket, homeTeam, awayTeam);
+    const key = normalizeForMatch(normalized);
+    if (
+      !key ||
+      seenMarkets.has(key) ||
+      COMBO_HEADER_LINE_REGEX.test(key) ||
+      MARKET_HEADER_ONLY_REGEX.test(key)
+    ) {
+      return;
+    }
+    seenMarkets.add(key);
+    results.push({
+      marketLabel: normalized,
+      odd: lineOdd,
+      status: lineStatus !== 'pending' ? lineStatus : blockStatus,
+    });
+  };
+
+  const isStandaloneOddLine = (rawLine: string): boolean => {
+    const t = rawLine.trim();
+    return /^(?:odd|cota[cç][aã]o|cota|@)?\s*[:=≈~]?\s*\d{1,3}[.,]\d{2,3}$/i.test(t);
+  };
+
+  const isStandaloneStatusLine = (rawLine: string): boolean => {
+    const norm = normalizeForMatch(rawLine);
+    return /^(?:em\s*aberto|aberto|aberta|pendente|ganha|ganho|perdida|perdido|perda|green|red|cancelada|cancelado|adiada|adiado|anulada|anulado|reembolsada|void)$/.test(
+      norm
+    );
+  };
+
+  const isFinancialLine = (rawLine: string): boolean =>
+    /\b(?:valor|aposta|apostado|total\s*apostado|stake|retorno|pr[eê]mio|pagamento|ganhos?|cash\s*out|encerrar\s*aposta|odd\s*total|cota[cç][aã]o\s*total)\b\s*(?:[:=]|r\$)?/i.test(
+      rawLine
+    ) &&
+    /(?:r\$|\bvalor\s*(?:da\s*apost|do\s*bilhete|jogado|simulado|apostado|do\s*pr[eê]mio)|stake|odd\s*total|cota[cç][aã]o\s*total|cota[cç][oõ]es\s*totais|retorno\s*potencial|poss[ií]vel\s*retorno|ganhos?\s*potenciais|total\s*apostado|cash\s*out|encerrar\s*aposta|\b(?:aposta|retorno|ganhos?)\s*[:=])/i.test(
+      rawLine
+    );
+
+  let i = 0;
+  while (i < lines.length) {
+    const rawLine = lines[i];
+    i += 1;
+    const lineTrimmed = rawLine.replace(/^[-•*·]+\s*/, '').trim();
+    if (!lineTrimmed) continue;
+    if (isStandaloneOddLine(lineTrimmed) || isStandaloneStatusLine(lineTrimmed)) {
+      continue;
+    }
+    if (isFinancialLine(lineTrimmed)) {
+      continue;
+    }
+    const stripped = stripStatusAndOddsTokens(lineTrimmed);
+    const norm = normalizeForMatch(stripped);
+    if (!norm) continue;
+
+    // Skip standalone "Criar Aposta" / "Bet Builder" / competition headers
+    if (COMBO_HEADER_LINE_REGEX.test(norm) || detectCompetition(lineTrimmed)) {
+      continue;
+    }
+
+    // Track header-only lines like "Vencedor do encontro" or "Ambos marcam"
+    if (MARKET_HEADER_ONLY_REGEX.test(norm)) {
+      pendingHeader = stripped;
+      continue;
+    }
+
+    let lineOdd = extractOddFromBlock([lineTrimmed]);
+    let lineStatus = detectStatusInText(lineTrimmed);
+
+    // Handle "Sim" / "Não" right after an "Ambas marcam" header
+    const isBttsAnswer =
+      pendingHeader &&
+      /^(?:sim|nao|não|yes|no)$/i.test(norm) &&
+      /ambas|ambos|marcam/i.test(normalizeForMatch(pendingHeader));
+
+    // Handle "Casa" / "Fora" / "Empate" right after "Vencedor do encontro"
+    const isWinnerAnswer =
+      pendingHeader &&
+      /^(?:casa|fora|mandante|visitante|home|away|empate|draw|1|x|2)$/i.test(norm);
+
+    const beforeCount = results.length;
+    if (isBttsAnswer) {
+      pushSelection(`${pendingHeader}: ${stripped}`, lineOdd, lineStatus);
+      pendingHeader = null;
+    } else if (isWinnerAnswer) {
+      pushSelection(stripped, lineOdd, lineStatus);
+      pendingHeader = null;
+    } else {
+      pendingHeader = null;
+      const splitParts = splitCombinedMarketSelections(stripped, homeTeam, awayTeam);
+      if (splitParts.length >= 2) {
+        splitParts.forEach((part, idx) => {
+          pushSelection(part, idx === 0 ? lineOdd : 0, lineStatus);
+        });
+      } else if (looksLikeConcreteMarket(stripped, homeTeam, awayTeam)) {
+        pushSelection(splitParts[0] || stripped, lineOdd, lineStatus);
+      }
+    }
+
+    // If this line created a selection, peek ahead up to 2 lines for a standalone status/odd belonging to it
+    if (results.length > beforeCount) {
+      let peeks = 0;
+      while (i < lines.length && peeks < 2) {
+        const nextLine = lines[i].replace(/^[-•*·]+\s*/, '').trim();
+        if (lineStatus === 'pending' && isStandaloneStatusLine(nextLine)) {
+          lineStatus = detectStatusInText(nextLine);
+          results[beforeCount].status = lineStatus;
+          for (let k = beforeCount + 1; k < results.length; k += 1) {
+            results[k].status = lineStatus;
+          }
+          i += 1;
+          peeks += 1;
+          continue;
+        }
+        if (lineOdd < 1.01 && isStandaloneOddLine(nextLine)) {
+          const parsedNextOdd = extractOddFromBlock([nextLine]);
+          if (parsedNextOdd >= 1.01) {
+            lineOdd = parsedNextOdd;
+            results[beforeCount].odd = parsedNextOdd;
+            i += 1;
+            peeks += 1;
+            continue;
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  // Fallback to legacy single-market extractor if structured scan found nothing
+  if (results.length === 0) {
+    const singleMarket = extractMarketFromBlock(lines, homeTeam, awayTeam);
+    const singleOdd = extractOddFromBlock(lines);
+    results.push({
+      marketLabel: singleMarket,
+      odd: singleOdd,
+      status: blockStatus,
+    });
+    return results;
+  }
+
+  // If a combo has multiple selections and ONLY ONE odd was placed at the very end
+  // (e.g. "sel1\nsel2\n2.85"), move that single odd onto the FIRST selection so the
+  // combined match odd is clearly shown on the match's opening leg without double-multiplying.
+  const oddsPresentIndices = results
+    .map((r, idx) => (r.odd >= 1.01 ? idx : -1))
+    .filter((idx) => idx >= 0);
+  if (results.length >= 2 && oddsPresentIndices.length === 1 && oddsPresentIndices[0] === results.length - 1) {
+    const lastIdx = oddsPresentIndices[0];
+    results[0].odd = results[lastIdx].odd;
+    results[lastIdx].odd = 0;
+  } else if (oddsPresentIndices.length === 0) {
+    const blockOdd = extractOddFromBlock(lines);
+    if (blockOdd >= 1.01) {
+      results[0].odd = blockOdd;
+    }
+  }
+
+  return results;
+}
+
 function extractMarketFromBlock(
   lines: string[],
   homeTeam: string,
@@ -538,7 +879,7 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
 
   const bookmaker = detectBookmaker(normalizedText);
 
-  // Locate all match header lines
+  // Locate all match header lines (allowing repeated match lines for same-game combos / Bet Builder)
   interface MatchAnchor {
     lineIdx: number;
     homeTeam: string;
@@ -546,14 +887,10 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
   }
 
   const anchors: MatchAnchor[] = [];
-  const seenPairs = new Set<string>();
 
   for (let i = 0; i < lines.length; i += 1) {
     const parsed = parseMatchLine(lines[i]);
     if (!parsed) continue;
-    const pairKey = `${normalizeForMatch(parsed.homeTeam)}::${normalizeForMatch(parsed.awayTeam)}`;
-    if (seenPairs.has(pairKey)) continue;
-    seenPairs.add(pairKey);
     anchors.push({
       lineIdx: i,
       homeTeam: parsed.homeTeam,
@@ -565,7 +902,7 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
   let footerStartIdx = lines.length;
   for (let i = 0; i < lines.length; i += 1) {
     if (
-      /\b(valor\s*(?:da\s*)?apost|valor\s*simulado|stake|odd\s*total|cota[cç][aã]o\s*total|cota[cç][oõ]es\s*totais|retorno\s*potencial|ganhos?\s*potenciais|poss[ií]vel\s*retorno|valor\s*do\s*pr[eê]mio)\b/i.test(
+      /\b(valor\s*(?:da\s*apost|do\s*bilhete|jogado|simulado|apostado|do\s*pr[eê]mio|r\$|[:=])|total\s*apostado|aposta\s*(?:total|r\$|[:=])|stake|odd\s*total|odds?\s*totais|cota[cç][aã]o\s*total|cota[cç][oõ]es\s*totais|retorno\s*(?:potencial|alvo|previsto|r\$|[:=])|ganhos?\s*(?:potenciais|totais|r\$|[:=])|poss[ií]vel\s*(?:retorno|ganho)|pr[eê]mio\s*(?:potencial|total|estimado|r\$|[:=]))/i.test(
         lines[i]
       )
     ) {
@@ -583,17 +920,24 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
     return false;
   };
 
-  const legs: ParsedBetSlipLeg[] = anchors.slice(0, 15).map((anchor, idx) => {
+  const legs: ParsedBetSlipLeg[] = [];
+  const seenGlobalMatchMarket = new Set<string>();
+
+  for (let idx = 0; idx < anchors.length && legs.length < MAX_SLIP_LEGS; idx += 1) {
+    const anchor = anchors[idx];
     const nextBoundary =
       idx + 1 < anchors.length
         ? anchors[idx + 1].lineIdx
         : Math.min(lines.length, footerStartIdx);
 
     const prevLines = lines.slice(Math.max(0, anchor.lineIdx - 2), anchor.lineIdx);
-    const rawAfterLines = lines.slice(anchor.lineIdx + 1, Math.min(nextBoundary, anchor.lineIdx + 6));
+    const rawAfterLines = lines.slice(
+      anchor.lineIdx + 1,
+      Math.min(nextBoundary, anchor.lineIdx + 10)
+    );
     const afterLines: string[] = [];
     for (const al of rawAfterLines) {
-      // Stop before the next card's competition/date header line
+      // Stop before the next card's competition/date header line once we have at least one market line
       if (afterLines.length >= 1 && isNextCardHeaderLine(al)) break;
       afterLines.push(al);
     }
@@ -617,30 +961,31 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
       }
     }
 
-    const marketLabel = extractMarketFromBlock(
+    const blockSelections = extractSelectionsFromBlock(
       afterLines.length > 0 ? afterLines : [lines[anchor.lineIdx]],
       anchor.homeTeam,
       anchor.awayTeam
     );
 
-    const odd = extractOddFromBlock(
-      afterLines.length > 0 ? afterLines : [lines[anchor.lineIdx]]
-    );
+    for (const sel of blockSelections) {
+      if (legs.length >= MAX_SLIP_LEGS) break;
+      const dedupeKey = `${normalizeForMatch(anchor.homeTeam)}::${normalizeForMatch(anchor.awayTeam)}::${normalizeForMatch(sel.marketLabel)}`;
+      if (seenGlobalMatchMarket.has(dedupeKey)) continue;
+      seenGlobalMatchMarket.add(dedupeKey);
 
-    const status = detectStatusInText(afterLines.join(' '));
-
-    return {
-      homeTeam: anchor.homeTeam,
-      awayTeam: anchor.awayTeam,
-      homeShortCode: makeShortCode(anchor.homeTeam),
-      awayShortCode: makeShortCode(anchor.awayTeam),
-      competition,
-      dateLabel,
-      marketLabel,
-      odd,
-      status,
-    };
-  });
+      legs.push({
+        homeTeam: anchor.homeTeam,
+        awayTeam: anchor.awayTeam,
+        homeShortCode: makeShortCode(anchor.homeTeam),
+        awayShortCode: makeShortCode(anchor.awayTeam),
+        competition,
+        dateLabel,
+        marketLabel: sel.marketLabel,
+        odd: sel.odd,
+        status: sel.status,
+      });
+    }
+  }
 
   if (legs.length === 0) {
     return {
@@ -670,11 +1015,11 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
   let stake =
     extractLabeledAmount(
       summaryText,
-      /(?:valor\s*(?:da\s*)?apost(?:a|ado)|valor\s*simulado|aposta\s*total|stake|valor)\s*[:=]?\s*(?:r\$)?\s*([\d.,]+)/i
+      /(?:valor\s*(?:da\s*)?apost(?:a|ado)|valor\s*do\s*bilhete|valor\s*jogado|valor\s*simulado|total\s*apostado|aposta\s*total|stake|valor|aposta)\s*[:=]?\s*(?:r\$)?\s*([\d.,]+)/i
     ) ||
     extractLabeledAmount(
       normalizedText,
-      /(?:valor\s*(?:da\s*)?apost(?:a|ado)|stake)\s*[:=]?\s*(?:r\$)?\s*([\d.,]+)/i
+      /(?:valor\s*(?:da\s*)?apost(?:a|ado)|valor\s*do\s*bilhete|valor\s*jogado|total\s*apostado|stake|\b(?:valor|aposta)\s*(?:[:=]|r\$))\s*(?:r\$)?\s*([\d.,]+)/i
     );
 
   let totalOdd =
@@ -694,7 +1039,7 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
     ) ||
     extractLabeledAmount(
       normalizedText,
-      /(?:valor\s*do\s*pr[eê]mio|pr[eê]mio\s*potencial|retorno\s*potencial|ganhos?\s*potenciais)\s*[:=]?\s*(?:r\$)?\s*([\d.,]+)/i
+      /(?:valor\s*do\s*pr[eê]mio|pr[eê]mio\s*potencial|retorno\s*potencial|ganhos?\s*potenciais|\b(?:retorno|ganhos?)\s*(?:[:=]|r\$))\s*(?:r\$)?\s*([\d.,]+)/i
     );
 
   if (legs.length === 1 && legs[0].odd <= 0 && totalOdd >= 1.01) {
@@ -739,22 +1084,37 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
     for (const l of legs) l.status = 'cancelled';
   }
 
+  const classification = classifyBetSlipLegs(legs);
   const distinctComps = Array.from(
     new Set(legs.map((l) => l.competition).filter((c) => c && c.toLowerCase() !== 'futebol'))
   );
 
-  const title =
-    distinctComps.length === 1
-      ? distinctComps[0]
-      : bookmaker
-        ? `${legs.length === 1 ? 'Aposta simples' : 'Múltipla'} · ${bookmaker}`
-        : legs.length === 1
-          ? 'Aposta simples importada'
-          : 'Múltipla importada';
+  const title = classification.isMultipleWithCombo
+    ? bookmaker
+      ? `Múltipla + Combinada · ${bookmaker}`
+      : 'Múltipla + Combinada'
+    : classification.isPureSgp
+      ? bookmaker
+        ? `Combinada · ${legs[0].homeTeam} × ${legs[0].awayTeam} (${bookmaker})`
+        : `Combinada · ${legs[0].homeTeam} × ${legs[0].awayTeam}`
+      : distinctComps.length === 1
+        ? distinctComps[0]
+        : bookmaker
+          ? `${classification.modeLabel} · ${bookmaker}`
+          : `${classification.modeLabel} importada`;
+
+  const notes = classification.isMultipleWithCombo
+    ? `Leitura via OCR local: identificada Múltipla + Combinada (${classification.uniqueMatchesCount} jogos · ${classification.totalSelectionsCount} seleções, ${classification.comboMatchesCount} ${classification.comboMatchesCount === 1 ? 'jogo combinado' : 'jogos combinados'}). Confira os campos antes de salvar.`
+    : classification.isPureSgp
+      ? `Leitura via OCR local: identificada aposta combinada no mesmo jogo (${classification.totalSelectionsCount} seleções). Confira os campos antes de salvar.`
+      : 'Leitura realizada via OCR local. Confira os campos abaixo antes de salvar.';
 
   return {
     isBetSlip: true,
     extractionMode: 'ocr',
+    betType: classification.betType,
+    uniqueMatchesCount: classification.uniqueMatchesCount,
+    hasSameGameCombo: classification.hasSameGameCombo,
     bookmaker,
     title,
     competition: title,
@@ -764,6 +1124,6 @@ export function parseBetSlipOcrText(rawText: string): ParsedBetSlipResponse {
     potentialReturn,
     status,
     legs,
-    notes: 'Leitura realizada via OCR local. Confira os campos abaixo antes de salvar.',
+    notes,
   };
 }

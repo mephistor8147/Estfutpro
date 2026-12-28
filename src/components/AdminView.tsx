@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Ban,
   CheckCircle2,
+  Image as ImageIcon,
   Lock,
   LogIn,
   LogOut,
@@ -12,6 +13,8 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
+  Upload,
   Users,
 } from 'lucide-react';
 import type {
@@ -65,8 +68,136 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [updatingUid, setUpdatingUid] = useState<string | null>(null);
 
   const [savingSwitchKey, setSavingSwitchKey] = useState<
-    'maintenanceMode' | 'bettingMenuEnabled' | null
+    'maintenanceMode' | 'bettingMenuEnabled' | 'bannerLogoEnabled' | null
   >(null);
+  const [appLogoPreviewError, setAppLogoPreviewError] = useState(false);
+  const [bannerLogoPreviewError, setBannerLogoPreviewError] = useState(false);
+  const appLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const bannerLogoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setAppLogoPreviewError(false);
+  }, [draftConfig.appLogoUrl]);
+
+  useEffect(() => {
+    setBannerLogoPreviewError(false);
+  }, [draftConfig.bannerLogoUrl]);
+
+  const MAX_LOGO_DATA_URL_LEN = 115000;
+
+  const compressLogoFile = (
+    file: File,
+    maxWidth: number,
+    maxHeight: number
+  ): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      if (!file.type.startsWith('image/')) {
+        reject(new Error('Selecione um arquivo de imagem válido (PNG, JPG ou WebP).'));
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        reject(new Error('A imagem deve ter no máximo 5 MB.'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Não foi possível ler o arquivo selecionado.'));
+      reader.onload = () => {
+        const src = typeof reader.result === 'string' ? reader.result : '';
+        if (!src) {
+          reject(new Error('Arquivo de imagem inválido.'));
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => reject(new Error('Não foi possível processar a imagem.'));
+        img.onload = () => {
+          const naturalW = img.naturalWidth || img.width;
+          const naturalH = img.naturalHeight || img.height;
+          if (!naturalW || !naturalH) {
+            reject(new Error('Dimensões de imagem inválidas.'));
+            return;
+          }
+          const scale = Math.min(1, maxWidth / naturalW, maxHeight / naturalH);
+          let targetW = Math.max(1, Math.round(naturalW * scale));
+          let targetH = Math.max(1, Math.round(naturalH * scale));
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas indisponível para otimizar a imagem.'));
+            return;
+          }
+
+          const qualities = [0.88, 0.74, 0.6, 0.45];
+          const scales = [1, 0.78, 0.6];
+          for (const s of scales) {
+            const w = Math.max(1, Math.round(targetW * s));
+            const h = Math.max(1, Math.round(targetH * s));
+            canvas.width = w;
+            canvas.height = h;
+            ctx.clearRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            for (const q of qualities) {
+              const webp = canvas.toDataURL('image/webp', q);
+              if (
+                webp.startsWith('data:image/webp;base64,') &&
+                webp.length <= MAX_LOGO_DATA_URL_LEN
+              ) {
+                resolve(webp);
+                return;
+              }
+            }
+            const png = canvas.toDataURL('image/png');
+            if (
+              png.startsWith('data:image/png;base64,') &&
+              png.length <= MAX_LOGO_DATA_URL_LEN
+            ) {
+              resolve(png);
+              return;
+            }
+            const jpeg = canvas.toDataURL('image/jpeg', 0.72);
+            if (
+              jpeg.startsWith('data:image/jpeg;base64,') &&
+              jpeg.length <= MAX_LOGO_DATA_URL_LEN
+            ) {
+              resolve(jpeg);
+              return;
+            }
+          }
+          reject(
+            new Error(
+              'Imagem muito pesada após compactação. Use uma imagem menor ou informe um link https://.'
+            )
+          );
+        };
+        img.src = src;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleUploadLogoFile = async (
+    field: 'appLogoUrl' | 'bannerLogoUrl',
+    file: File | undefined
+  ) => {
+    if (!file) return;
+    setConfigError(null);
+    setConfigFeedback(null);
+    try {
+      const dataUrl =
+        field === 'appLogoUrl'
+          ? await compressLogoFile(file, 420, 128)
+          : await compressLogoFile(file, 960, 200);
+      setDraftConfig((c) => ({ ...c, [field]: dataUrl }));
+      setConfigFeedback(
+        field === 'appLogoUrl'
+          ? 'Logo carregada. Clique em "Salvar configurações" para aplicar.'
+          : 'Logotipo carregado. Clique em "Salvar configurações" para aplicar.'
+      );
+    } catch (err) {
+      setConfigError(
+        err instanceof Error ? err.message : 'Falha ao carregar imagem.'
+      );
+    }
+  };
 
   useEffect(() => {
     setDraftConfig(globalConfig);
@@ -154,7 +285,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   };
 
   const handleToggleGlobalSwitch = async (
-    key: 'maintenanceMode' | 'bettingMenuEnabled'
+    key: 'maintenanceMode' | 'bettingMenuEnabled' | 'bannerLogoEnabled'
   ) => {
     if (!authUser || !isAdmin || savingSwitchKey) return;
     const nextValue = !draftConfig[key];
@@ -173,9 +304,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
           ? nextValue
             ? 'Modo aviso de manutenção ATIVADO para todos os usuários.'
             : 'Modo aviso de manutenção DESATIVADO.'
-          : nextValue
-            ? 'Menu Apostas habilitado para todos os usuários.'
-            : 'Menu Apostas ocultado para usuários padrão.'
+          : key === 'bannerLogoEnabled'
+            ? nextValue
+              ? 'Logotipo do banner ATIVADO para todos os usuários.'
+              : 'Logotipo do banner DESATIVADO.'
+            : nextValue
+              ? 'Menu Apostas habilitado para todos os usuários.'
+              : 'Menu Apostas ocultado para usuários padrão.'
       );
       setTimeout(() => setConfigFeedback(null), 4000);
     } catch (err: unknown) {
@@ -345,39 +480,196 @@ export const AdminView: React.FC<AdminViewProps> = ({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Nome público do aplicativo
-              </label>
+            {/* Logo do aplicativo (substitui Nome público do aplicativo) */}
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span>Logo do aplicativo</span>
+                </label>
+                {draftConfig.appLogoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setDraftConfig((c) => ({ ...c, appLogoUrl: '' }))}
+                    className="text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Remover</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="h-12 w-32 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center overflow-hidden px-2 shrink-0">
+                  {draftConfig.appLogoUrl && !appLogoPreviewError ? (
+                    <img
+                      src={draftConfig.appLogoUrl}
+                      alt="Prévia da logo do aplicativo"
+                      referrerPolicy="no-referrer"
+                      onError={() => setAppLogoPreviewError(true)}
+                      className="max-h-9 max-w-full object-contain"
+                    />
+                  ) : (
+                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 text-center leading-tight">
+                      {appLogoPreviewError ? 'Imagem inválida' : draftConfig.appName || 'CampoStats'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <input
+                    ref={appLogoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadLogoFile('appLogoUrl', e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => appLogoInputRef.current?.click()}
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span>Enviar imagem</span>
+                  </button>
+                </div>
+              </div>
+
               <input
                 type="text"
-                maxLength={80}
-                required
-                value={draftConfig.appName}
-                onChange={(e) =>
-                  setDraftConfig((c) => ({ ...c, appName: e.target.value }))
+                placeholder="Ou cole a URL da logo (https://...)"
+                value={
+                  draftConfig.appLogoUrl?.startsWith('data:')
+                    ? ''
+                    : draftConfig.appLogoUrl || ''
                 }
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                onChange={(e) =>
+                  setDraftConfig((c) => ({ ...c, appLogoUrl: e.target.value.trim() }))
+                }
+                className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600"
               />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Exibida no cabeçalho no lugar do nome em texto (PNG, JPG ou WebP).
+              </p>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Banner / comunicado global (opcional)
-              </label>
+            {/* Logotipo global com ativar/desativar (substitui Banner / comunicado global) */}
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span>Logotipo global</span>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      draftConfig.bannerLogoEnabled
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {savingSwitchKey === 'bannerLogoEnabled'
+                      ? '· Salvando...'
+                      : draftConfig.bannerLogoEnabled
+                        ? '· Ativo'
+                        : '· Desativado'}
+                  </span>
+                </label>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Ativar logotipo global"
+                  aria-checked={Boolean(draftConfig.bannerLogoEnabled)}
+                  disabled={savingSwitchKey === 'bannerLogoEnabled'}
+                  onClick={() => void handleToggleGlobalSwitch('bannerLogoEnabled')}
+                  className="min-h-[32px] min-w-[48px] inline-flex items-center justify-end shrink-0 disabled:opacity-60"
+                >
+                  <span
+                    className={`w-11 h-6 rounded-full transition-colors p-0.5 flex items-center ${
+                      draftConfig.bannerLogoEnabled
+                        ? 'bg-emerald-700 dark:bg-emerald-600 justify-end'
+                        : 'bg-slate-300 dark:bg-slate-700 justify-start'
+                    }`}
+                  >
+                    <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+                  </span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="h-12 w-32 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center overflow-hidden px-2 shrink-0">
+                  {draftConfig.bannerLogoUrl && !bannerLogoPreviewError ? (
+                    <img
+                      src={draftConfig.bannerLogoUrl}
+                      alt="Prévia do logotipo global"
+                      referrerPolicy="no-referrer"
+                      onError={() => setBannerLogoPreviewError(true)}
+                      className="max-h-9 max-w-full object-contain"
+                    />
+                  ) : (
+                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 text-center leading-tight">
+                      {bannerLogoPreviewError ? 'Imagem inválida' : 'Sem logotipo'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <input
+                    ref={bannerLogoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadLogoFile('bannerLogoUrl', e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => bannerLogoInputRef.current?.click()}
+                      className="flex-1 min-h-[38px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5 shrink-0" />
+                      <span>Enviar</span>
+                    </button>
+                    {draftConfig.bannerLogoUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftConfig((c) => ({ ...c, bannerLogoUrl: '' }))
+                        }
+                        aria-label="Remover logotipo global"
+                        className="min-h-[38px] min-w-[38px] rounded-lg border border-rose-200 dark:border-rose-800/80 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 dark:text-rose-400 inline-flex items-center justify-center"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <input
                 type="text"
-                maxLength={280}
-                placeholder="Ex: Rodada do Brasileirão atualizada às 14h"
-                value={draftConfig.announcementBanner}
+                placeholder="Ou cole a URL do logotipo (https://...)"
+                value={
+                  draftConfig.bannerLogoUrl?.startsWith('data:')
+                    ? ''
+                    : draftConfig.bannerLogoUrl || ''
+                }
                 onChange={(e) =>
                   setDraftConfig((c) => ({
                     ...c,
-                    announcementBanner: e.target.value,
+                    bannerLogoUrl: e.target.value.trim(),
                   }))
                 }
-                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600"
               />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Use a chave acima para exibir ou ocultar o logotipo no topo do aplicativo (aplica imediatamente).
+              </p>
             </div>
           </div>
 

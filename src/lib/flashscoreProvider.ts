@@ -19,6 +19,7 @@ import type {
 } from '../types/football.js';
 import { computePoissonMarketsFromLambdas } from './poisson.js';
 import { computeLiveInPlayMarkets } from './sportsbookEngine.js';
+import { buildSuperMultiComboCards } from './superComboBuilder.js';
 
 const FLASHSCORE_BR_FEED_BASE = 'https://global.flashscore.ninja/401/x/feed/';
 const FLASHSCORE_EN_FEED_BASE = 'https://global.flashscore.ninja/2/x/feed/';
@@ -1905,6 +1906,9 @@ export async function buildSuperCombinedTipViaFlashscore(): Promise<SuperCombine
       leagueSlug: entry.match.leagueSlug,
       competition: entry.match.competition,
       dateLabel: formatFixtureDateLabel(entry.match, todayBrtIso, tomorrowBrtIso),
+      kickoffIso: entry.match.timestamp
+        ? new Date(entry.match.timestamp).toISOString()
+        : undefined,
       homeTeam: entry.match.homeTeam,
       awayTeam: entry.match.awayTeam,
       homeShortCode: entry.match.homeShortCode,
@@ -1947,13 +1951,17 @@ export async function buildSuperCombinedTipViaFlashscore(): Promise<SuperCombine
     Math.max(1.05, Math.min(250, 1 / Math.max(0.004, multiCombinedProb))).toFixed(2)
   );
 
-  // Build sameGameCombos (top 3 matches with 3 complementary picks: result, goals, btts)
-  const sameGameCombos: SuperSameGameCombo[] = analyzed.slice(0, 3).map((entry) => {
-    const picks: SuperCombinedLeg[] = entry.picks.slice(0, 3).map((picked) => ({
+  // Build sameGameCombos (up to 10 matches with up to 4 complementary picks)
+  const sameGameCombos: SuperSameGameCombo[] = analyzed.slice(0, 10).map((entry) => {
+    const kickoffIso = entry.match.timestamp
+      ? new Date(entry.match.timestamp).toISOString()
+      : undefined;
+    const picks: SuperCombinedLeg[] = entry.picks.slice(0, 4).map((picked) => ({
       eventId: `fs_${entry.match.id}`,
       leagueSlug: entry.match.leagueSlug,
       competition: entry.match.competition,
       dateLabel: formatFixtureDateLabel(entry.match, todayBrtIso, tomorrowBrtIso),
+      kickoffIso,
       homeTeam: entry.match.homeTeam,
       awayTeam: entry.match.awayTeam,
       homeShortCode: entry.match.homeShortCode,
@@ -1997,6 +2005,7 @@ export async function buildSuperCombinedTipViaFlashscore(): Promise<SuperCombine
       leagueSlug: entry.match.leagueSlug,
       competition: entry.match.competition,
       dateLabel: formatFixtureDateLabel(entry.match, todayBrtIso, tomorrowBrtIso),
+      kickoffIso,
       homeTeam: entry.match.homeTeam,
       awayTeam: entry.match.awayTeam,
       homeShortCode: entry.match.homeShortCode,
@@ -2024,6 +2033,43 @@ export async function buildSuperCombinedTipViaFlashscore(): Promise<SuperCombine
     return null;
   }
 
+  const extraComboPool: SuperCombinedLeg[] = analyzed.flatMap((entry) => {
+    const kickoffIso = entry.match.timestamp
+      ? new Date(entry.match.timestamp).toISOString()
+      : undefined;
+    return entry.picks.map((picked) => ({
+      eventId: `fs_${entry.match.id}`,
+      leagueSlug: entry.match.leagueSlug,
+      competition: entry.match.competition,
+      dateLabel: formatFixtureDateLabel(entry.match, todayBrtIso, tomorrowBrtIso),
+      kickoffIso,
+      homeTeam: entry.match.homeTeam,
+      awayTeam: entry.match.awayTeam,
+      homeShortCode: entry.match.homeShortCode,
+      awayShortCode: entry.match.awayShortCode,
+      homeLogoUrl: entry.match.homeLogoUrl,
+      awayLogoUrl: entry.match.awayLogoUrl,
+      homeColor: entry.match.homeColor,
+      awayColor: entry.match.awayColor,
+      marketLabel: picked.marketLabel,
+      probabilityPct: picked.probabilityPct,
+      expectedGoalsHome: entry.stats.lambdaHome,
+      expectedGoalsAway: entry.stats.lambdaAway,
+      expectedCardsTotal: null,
+      expectedCornersTotal: null,
+      rationale: picked.rationale,
+      category: picked.category,
+      categoryLabel: picked.categoryLabel,
+      statHighlight: picked.statHighlight,
+      fairOdd: formatFairOdd(picked.probabilityPct),
+    }));
+  });
+  const multiComboCards = buildSuperMultiComboCards(
+    multiMatchLegs,
+    sameGameCombos,
+    extraComboPool
+  );
+
   return {
     updatedAt: new Date().toISOString(),
     scopeLabel: isTodaySlate
@@ -2034,6 +2080,7 @@ export async function buildSuperCombinedTipViaFlashscore(): Promise<SuperCombine
     multiMatchCombinedPct,
     multiMatchAvgPct,
     multiMatchFairOdd,
+    multiComboCards,
     sameGameCombos,
     sourceUrl: 'https://www.flashscore.com.br/',
   };

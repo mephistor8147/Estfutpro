@@ -44,8 +44,10 @@ import {
   type PoissonMarketsSnapshot,
 } from './poisson.js';
 import {
+  classifyBetSlipLegs,
   normalizeParsedMarketLabel,
   parseBetSlipOcrText,
+  splitCombinedMarketSelections,
 } from './betSlipTextParser.js';
 import { MULTIPLE_COMPETITION_SET } from './competitions.js';
 import {
@@ -2184,7 +2186,7 @@ const betSlipExtractionSchema = {
     title: {
       type: Type.STRING,
       description:
-        'Título curto para o bilhete em português (ex: "Múltipla Betano", "Aposta simples Bet365" ou nome do campeonato).',
+        'Título curto para o bilhete em português (ex: "Múltipla + Combinada · Betano", "Combinada · Flamengo × Palmeiras", "Múltipla Bet365" ou nome do campeonato).',
     },
     stake: {
       type: Type.NUMBER,
@@ -2212,7 +2214,8 @@ const betSlipExtractionSchema = {
     },
     legs: {
       type: Type.ARRAY,
-      description: 'Lista de cada jogo / seleção presente na aposta.',
+      description:
+        'Lista de cada seleção/mercado individual presente na aposta. Em apostas "Criar Aposta" / "Bet Builder" / "Combinada" no mesmo jogo, retorne UM item separado para CADA mercado repetindo o mesmo homeTeam e awayTeam.',
       items: {
         type: Type.OBJECT,
         properties: {
@@ -2395,7 +2398,10 @@ REGRAS ESTRITAS:
    - check verde / "Ganha" / "Green" / "Acerto" => "won"
    - X vermelho / "Perdida" / "Red" / "Perda" => "lost"
    - "Adiada" / "Cancelada" / "Anulada" / "Void" / "Reembolsada" => "cancelled"
-   - relógio / "Em aberto" / "Aberto" / ao vivo / não encerrado => "pending".`;
+   - relógio / "Em aberto" / "Aberto" / ao vivo / não encerrado => "pending".
+8. MÚLTIPLAS + COMBINAÇÃO ("Criar Aposta", "Bet Builder", "Combinada", "Múltipla no Mesmo Jogo", "SGP"):
+   - Quando o bilhete mostrar 2 ou mais mercados dentro do MESMO jogo (ex: "Flamengo x Palmeiras" com "Vitória Flamengo", "Mais de 1,5 gols" e "Mais de 7,5 escanteios"), retorne UM item separado em "legs" para CADA mercado/seleção, repetindo exatamente o mesmo "homeTeam", "awayTeam", "competition" e "dateLabel".
+   - Se o bloco combinado exibir odds individuais por seleção, extraia cada odd. Se exibir APENAS UMA odd combinada para o jogo inteiro, coloque essa odd somente na PRIMEIRA seleção daquele jogo e use 0 nas demais seleções do mesmo jogo (para não multiplicar a odd várias vezes).`;
 
   let rawText = '{}';
   try {
@@ -2439,27 +2445,45 @@ REGRAS ESTRITAS:
   }
 
   const rawLegs: any[] = Array.isArray(parsed?.legs) ? parsed.legs : [];
-  const validLegsRaw: ParsedBetSlipLeg[] = rawLegs
-    .filter(
-      (leg) =>
-        typeof leg?.homeTeam === 'string' &&
-        leg.homeTeam.trim().length > 0 &&
-        typeof leg?.awayTeam === 'string' &&
-        leg.awayTeam.trim().length > 0
-    )
-    .slice(0, 15)
-    .map((leg) => {
-      const homeTeam = String(leg.homeTeam).trim();
-      const awayTeam = String(leg.awayTeam).trim();
-      const competition = String(leg.competition || '').trim() || 'Futebol';
-      const dateLabel = String(leg.dateLabel || '').trim() || 'Importado';
-      const marketLabel = normalizeParsedMarketLabel(
-        String(leg.marketLabel || '').trim(),
-        homeTeam,
-        awayTeam
-      );
-      const odd = sanitizePositiveNumber(leg.odd, 0);
-      return {
+  const validLegsRaw: ParsedBetSlipLeg[] = [];
+  const seenMatchMarket = new Set<string>();
+
+  for (const leg of rawLegs) {
+    if (validLegsRaw.length >= 20) break;
+    if (
+      typeof leg?.homeTeam !== 'string' ||
+      leg.homeTeam.trim().length === 0 ||
+      typeof leg?.awayTeam !== 'string' ||
+      leg.awayTeam.trim().length === 0
+    ) {
+      continue;
+    }
+
+    const homeTeam = String(leg.homeTeam).trim();
+    const awayTeam = String(leg.awayTeam).trim();
+    const competition = String(leg.competition || '').trim() || 'Futebol';
+    const dateLabel = String(leg.dateLabel || '').trim() || 'Importado';
+    const rawMarket = String(leg.marketLabel || '').trim();
+    const odd = sanitizePositiveNumber(leg.odd, 0);
+    const status = sanitizeLegStatus(leg.status);
+
+    const splitMarkets = splitCombinedMarketSelections(
+      rawMarket,
+      homeTeam,
+      awayTeam
+    );
+    const finalMarkets =
+      splitMarkets.length > 0
+        ? splitMarkets
+        : [normalizeParsedMarketLabel(rawMarket, homeTeam, awayTeam)];
+
+    finalMarkets.forEach((marketLabel, idx) => {
+      if (validLegsRaw.length >= 20) return;
+      const key = `${homeTeam.toLowerCase()}::${awayTeam.toLowerCase()}::${marketLabel.toLowerCase()}`;
+      if (seenMatchMarket.has(key)) return;
+      seenMatchMarket.add(key);
+
+      validLegsRaw.push({
         homeTeam,
         awayTeam,
         homeShortCode: makeShortCodeFromTeam(homeTeam),
@@ -2467,10 +2491,11 @@ REGRAS ESTRITAS:
         competition,
         dateLabel,
         marketLabel,
-        odd,
-        status: sanitizeLegStatus(leg.status),
-      };
+        odd: idx === 0 ? odd : 0,
+        status,
+      });
     });
+  }
 
   const isBetSlip = Boolean(parsed?.isBetSlip) && validLegsRaw.length > 0;
   if (!isBetSlip) {
@@ -2544,7 +2569,8 @@ REGRAS ESTRITAS:
     for (const l of enrichedLegs) l.status = 'cancelled';
   }
 
-  // Pick a clean slip header competition/title
+  // Classify slip (simples, múltipla, combinada no mesmo jogo, ou múltipla + combinada)
+  const classification = classifyBetSlipLegs(enrichedLegs);
   const distinctComps = Array.from(
     new Set(
       enrichedLegs
@@ -2557,21 +2583,44 @@ REGRAS ESTRITAS:
   );
 
   const rawTitle = String(parsed?.title || '').trim();
-  const competitionLabel =
-    rawTitle ||
-    (distinctComps.length === 1
-      ? distinctComps[0]
+  const titleAlreadyMentionsCombo = /combinad|criar\s*aposta|sgp|bet\s*builder/i.test(rawTitle);
+  const competitionLabel = classification.isMultipleWithCombo
+    ? titleAlreadyMentionsCombo && rawTitle
+      ? rawTitle
       : bookmaker
-        ? `${enrichedLegs.length === 1 ? 'Aposta simples' : 'Múltipla'} · ${bookmaker}`
-        : enrichedLegs.length === 1
-          ? 'Aposta simples importada'
-          : 'Múltipla importada');
+        ? `Múltipla + Combinada · ${bookmaker}`
+        : 'Múltipla + Combinada'
+    : classification.isPureSgp
+      ? titleAlreadyMentionsCombo && rawTitle
+        ? rawTitle
+        : bookmaker
+          ? `Combinada · ${enrichedLegs[0].homeTeam} × ${enrichedLegs[0].awayTeam} (${bookmaker})`
+          : `Combinada · ${enrichedLegs[0].homeTeam} × ${enrichedLegs[0].awayTeam}`
+      : rawTitle ||
+        (distinctComps.length === 1
+          ? distinctComps[0]
+          : bookmaker
+            ? `${classification.modeLabel} · ${bookmaker}`
+            : `${classification.modeLabel} importada`);
 
   const leagueSlug = distinctSlugs.length === 1 ? distinctSlugs[0] : 'world';
+  const rawNotes = String(parsed?.notes || '').trim();
+  const comboNote = classification.isMultipleWithCombo
+    ? `Identificada Múltipla + Combinada (${classification.uniqueMatchesCount} jogos · ${classification.totalSelectionsCount} seleções, ${classification.comboMatchesCount} ${classification.comboMatchesCount === 1 ? 'jogo combinado' : 'jogos combinados'}).`
+    : classification.isPureSgp
+      ? `Identificada aposta combinada no mesmo jogo (${classification.totalSelectionsCount} seleções).`
+      : '';
+  const finalNotes =
+    comboNote && rawNotes && !rawNotes.toLowerCase().includes('combinada')
+      ? `${comboNote} ${rawNotes}`
+      : comboNote || rawNotes || undefined;
 
   return {
     isBetSlip: true,
     extractionMode: 'vision',
+    betType: classification.betType,
+    uniqueMatchesCount: classification.uniqueMatchesCount,
+    hasSameGameCombo: classification.hasSameGameCombo,
     bookmaker,
     title: competitionLabel,
     competition: competitionLabel,
@@ -2581,7 +2630,7 @@ REGRAS ESTRITAS:
     potentialReturn,
     status,
     legs: enrichedLegs,
-    notes: String(parsed?.notes || '').trim() || undefined,
+    notes: finalNotes,
   };
 }
 

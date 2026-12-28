@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   ImagePlus,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
@@ -10,7 +11,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { parseBetSlipOcrText } from '../lib/betSlipTextParser.ts';
+import {
+  classifyBetSlipLegs,
+  parseBetSlipOcrText,
+} from '../lib/betSlipTextParser.ts';
 import { prepareBetSlipImageForUpload } from '../lib/imageUploadUtils.ts';
 import { extractTextFromBetSlipImage } from '../lib/localBetSlipOcr.ts';
 import { formatBrlCurrency } from '../lib/shareMultipleImage.ts';
@@ -59,8 +63,19 @@ function makeShortCode(name: string): string {
 }
 
 function parseNumericInput(raw: string): number {
-  const cleaned = raw.replace(/\s+/g, '').replace(',', '.');
-  const num = Number(cleaned);
+  const cleaned = String(raw || '').replace(/[^\d.,]/g, '').trim();
+  if (!cleaned) return 0;
+  // Brazilian thousands + decimal (e.g. 1.250,50)
+  if (/^\d{1,3}(?:\.\d{3})+,\d{1,3}$/.test(cleaned)) {
+    const num = Number(cleaned.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(num) && num >= 0 ? num : 0;
+  }
+  // English thousands + decimal (e.g. 1,250.50)
+  if (/^\d{1,3}(?:,\d{3})+\.\d{1,3}$/.test(cleaned)) {
+    const num = Number(cleaned.replace(/,/g, ''));
+    return Number.isFinite(num) && num >= 0 ? num : 0;
+  }
+  const num = Number(cleaned.replace(',', '.'));
   return Number.isFinite(num) && num >= 0 ? num : 0;
 }
 
@@ -469,8 +484,63 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
 
   const handleRemoveLeg = (legId: string) => {
     setLegs((prev) => {
+      const removed = prev.find((l) => l.id === legId);
       const next = prev.filter((l) => l.id !== legId);
+
+      // Preserve a combined match odd if the leg carrying it is deleted and siblings remain
+      if (removed) {
+        const removedOdd = parseNumericInput(removed.oddInput);
+        if (removedOdd >= 1.01) {
+          const matchKey = `${removed.homeTeam.trim().toLowerCase()}::${removed.awayTeam.trim().toLowerCase()}`;
+          const siblingIdx = next.findIndex(
+            (l) =>
+              `${l.homeTeam.trim().toLowerCase()}::${l.awayTeam.trim().toLowerCase()}` ===
+              matchKey
+          );
+          if (siblingIdx >= 0 && parseNumericInput(next[siblingIdx].oddInput) < 1.01) {
+            next[siblingIdx] = {
+              ...next[siblingIdx],
+              oddInput: removedOdd.toFixed(2),
+            };
+          }
+        }
+      }
+
       recalcFromLegs(next);
+      return next;
+    });
+  };
+
+  const handleAddCombinedMarket = (sourceLeg: EditableLeg) => {
+    setLegs((prev) => {
+      if (prev.length >= 20) return prev;
+      const newLeg: EditableLeg = {
+        id: `leg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        homeTeam: sourceLeg.homeTeam,
+        awayTeam: sourceLeg.awayTeam,
+        homeShortCode: sourceLeg.homeShortCode,
+        awayShortCode: sourceLeg.awayShortCode,
+        homeLogoUrl: sourceLeg.homeLogoUrl,
+        awayLogoUrl: sourceLeg.awayLogoUrl,
+        homeColor: sourceLeg.homeColor,
+        awayColor: sourceLeg.awayColor,
+        competition: sourceLeg.competition,
+        leagueSlug: sourceLeg.leagueSlug,
+        dateLabel: sourceLeg.dateLabel,
+        marketLabel: '',
+        oddInput: '',
+        status: 'pending',
+      };
+      const sourceKey = `${sourceLeg.homeTeam.trim().toLowerCase()}::${sourceLeg.awayTeam.trim().toLowerCase()}`;
+      let insertIdx = prev.length;
+      for (let i = prev.length - 1; i >= 0; i -= 1) {
+        const k = `${prev[i].homeTeam.trim().toLowerCase()}::${prev[i].awayTeam.trim().toLowerCase()}`;
+        if (k === sourceKey) {
+          insertIdx = i + 1;
+          break;
+        }
+      }
+      const next = [...prev.slice(0, insertIdx), newLeg, ...prev.slice(insertIdx)];
       return next;
     });
   };
@@ -481,6 +551,32 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
       l.awayTeam.trim().length > 0 &&
       l.marketLabel.trim().length > 0
   ).length;
+
+  const liveClassification = classifyBetSlipLegs(
+    legs.filter(
+      (l) => l.homeTeam.trim().length > 0 && l.awayTeam.trim().length > 0
+    )
+  );
+  const matchKeyCounts = new Map<string, number>();
+  const matchKeyIndices = new Map<string, number>();
+  legs.forEach((l) => {
+    const h = l.homeTeam
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    const a = l.awayTeam
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    if (!h || !a) return;
+    const key = `${h}::${a}`;
+    if (!matchKeyIndices.has(key)) {
+      matchKeyIndices.set(key, matchKeyIndices.size + 1);
+    }
+    matchKeyCounts.set(key, (matchKeyCounts.get(key) ?? 0) + 1);
+  });
 
   const canSave = showReview && validLegsCount > 0 && !isReading;
 
@@ -542,19 +638,31 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
     const resolvedLeagueSlug =
       distinctSlugs.length === 1 ? distinctSlugs[0] : leagueSlug || 'world';
 
+    const saveClassification = classifyBetSlipLegs(cleanLegs);
     const cleanBookmaker = bookmaker.trim() || undefined;
     const cleanTitle =
       title.trim() ||
-      (cleanBookmaker
-        ? `${cleanLegs.length === 1 ? 'Aposta simples' : 'Múltipla'} · ${cleanBookmaker}`
-        : cleanLegs.length === 1
-          ? 'Aposta simples importada'
-          : 'Múltipla importada');
+      (saveClassification.isMultipleWithCombo
+        ? cleanBookmaker
+          ? `Múltipla + Combinada · ${cleanBookmaker}`
+          : 'Múltipla + Combinada'
+        : saveClassification.isPureSgp
+          ? cleanBookmaker
+            ? `Combinada · ${cleanLegs[0].homeTeam} × ${cleanLegs[0].awayTeam} (${cleanBookmaker})`
+            : `Combinada · ${cleanLegs[0].homeTeam} × ${cleanLegs[0].awayTeam}`
+          : cleanBookmaker
+            ? `${saveClassification.modeLabel} · ${cleanBookmaker}`
+            : cleanLegs.length === 1
+              ? 'Aposta simples importada'
+              : 'Múltipla importada');
 
     const nowIso = new Date().toISOString();
+    const signaturePrefix = saveClassification.isMultipleWithCombo
+      ? 'multi-sg-combo::img'
+      : 'img';
     const historyItem: MultipleHistoryItem = {
       id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      tipSignature: `img::${nowIso}::${cleanLegs
+      tipSignature: `${signaturePrefix}::${nowIso}::${cleanLegs
         .map((l) => `${l.homeTeam}-${l.awayTeam}-${l.marketLabel}`)
         .join('|')}`,
       createdAt: nowIso,
@@ -567,6 +675,7 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
       stake,
       potentialReturn,
       status: slipStatus,
+      betType: saveClassification.betType,
       resolvedAt: slipStatus === 'pending' ? undefined : nowIso,
       source: 'image',
       bookmaker: cleanBookmaker,
@@ -764,13 +873,24 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
                     />
                   )}
                   <div className="min-w-0">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {legs.length === 1
-                          ? '1 jogo pronto para revisão'
-                          : `${legs.length} jogos prontos para revisão`}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                      <span className="inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {liveClassification.uniqueMatchesCount > 0 &&
+                          liveClassification.hasSameGameCombo
+                            ? `${liveClassification.uniqueMatchesCount} ${liveClassification.uniqueMatchesCount === 1 ? 'jogo' : 'jogos'} · ${legs.length} seleções prontas`
+                            : legs.length === 1
+                              ? '1 jogo pronto para revisão'
+                              : `${legs.length} jogos prontos para revisão`}
+                        </span>
                       </span>
+                      {liveClassification.hasSameGameCombo && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] font-bold">
+                          <Layers className="w-3 h-3 shrink-0" />
+                          <span>{liveClassification.modeLabel}</span>
+                        </span>
+                      )}
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       {notesMsg ||
@@ -938,25 +1058,48 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
               <div className="space-y-3 pt-1">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Jogos da aposta ({legs.length})
+                    {liveClassification.hasSameGameCombo
+                      ? `${liveClassification.modeLabel} (${liveClassification.uniqueMatchesCount} ${liveClassification.uniqueMatchesCount === 1 ? 'jogo' : 'jogos'} · ${legs.length} seleções)`
+                      : `Jogos da aposta (${legs.length})`}
                   </h3>
                   <button
                     type="button"
                     onClick={handleAddLeg}
-                    className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    disabled={legs.length >= 20}
+                    className="min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
                   >
                     <Plus className="w-3.5 h-3.5 shrink-0" />
                     <span>Adicionar jogo</span>
                   </button>
                 </div>
 
-                {legs.map((leg, idx) => (
+                {legs.map((leg, idx) => {
+                  const normHome = leg.homeTeam
+                    .normalize('NFD')
+                    .replace(/[\u0300-\u036f]/g, '')
+                    .toLowerCase()
+                    .trim();
+                  const normAway = leg.awayTeam
+                    .normalize('NFD')
+                    .replace(/[\u0300-\u036f]/g, '')
+                    .toLowerCase()
+                    .trim();
+                  const pairKey = normHome && normAway ? `${normHome}::${normAway}` : '';
+                  const pairCount = pairKey ? (matchKeyCounts.get(pairKey) ?? 1) : 1;
+                  const matchNum = pairKey ? (matchKeyIndices.get(pairKey) ?? idx + 1) : idx + 1;
+                  const isCombinedMatch = pairCount >= 2;
+
+                  return (
                   <div
                     key={leg.id}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3 space-y-2.5"
+                    className={`rounded-xl border p-3 space-y-2.5 ${
+                      isCombinedMatch
+                        ? 'border-amber-300/90 dark:border-amber-700/80 bg-amber-50/25 dark:bg-amber-950/15'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40'
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <CompetitionFlag
                           leagueSlug={leg.leagueSlug}
                           competition={leg.competition || 'Futebol'}
@@ -971,7 +1114,7 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
                           size="xs"
                         />
                         <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
-                          Jogo {idx + 1}
+                          Jogo {liveClassification.hasSameGameCombo ? matchNum : idx + 1}
                           {leg.homeTeam && leg.awayTeam
                             ? ` · ${leg.homeTeam} × ${leg.awayTeam}`
                             : ''}
@@ -984,18 +1127,38 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
                           logoUrl={leg.awayLogoUrl}
                           size="xs"
                         />
+                        {isCombinedMatch && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-200 text-[10px] font-bold shrink-0">
+                            <Layers className="w-2.5 h-2.5 shrink-0" />
+                            <span>Combinada</span>
+                          </span>
+                        )}
                       </div>
 
-                      {legs.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveLeg(leg.id)}
-                          aria-label={`Remover jogo ${idx + 1}`}
-                          className="min-h-[44px] min-w-[44px] rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {leg.homeTeam.trim() && leg.awayTeam.trim() && legs.length < 20 && (
+                          <button
+                            type="button"
+                            onClick={() => handleAddCombinedMarket(leg)}
+                            title="Adicionar outro mercado neste mesmo jogo"
+                            className="min-h-[38px] px-2.5 rounded-lg border border-amber-200 dark:border-amber-800/80 bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/50 text-[11px] font-semibold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                          >
+                            <Plus className="w-3 h-3 shrink-0" />
+                            <span>Combinar</span>
+                          </button>
+                        )}
+
+                        {legs.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveLeg(leg.id)}
+                            aria-label={`Remover seleção ${idx + 1}`}
+                            className="min-h-[38px] min-w-[38px] rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1102,7 +1265,8 @@ export const BetSlipUploadModal: React.FC<BetSlipUploadModalProps> = ({
                       ))}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

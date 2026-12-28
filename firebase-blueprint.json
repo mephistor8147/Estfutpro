@@ -373,7 +373,10 @@
       "type": "object",
       "properties": {
         "appName": { "type": "string", "maxLength": 80 },
+        "appLogoUrl": { "type": "string", "maxLength": 120000 },
         "announcementBanner": { "type": "string", "maxLength": 280 },
+        "bannerLogoUrl": { "type": "string", "maxLength": 120000 },
+        "bannerLogoEnabled": { "type": "boolean" },
         "maintenanceMode": { "type": "boolean" },
         "bettingMenuEnabled": { "type": "boolean" },
         "defaultChampionshipScope": {

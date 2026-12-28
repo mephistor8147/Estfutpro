@@ -388,10 +388,8 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ])
-        && isValidId(data.ownerId)
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
-        && isValidId(data.id)
         && data.id == multipleId
         && data.tipSignature is string && data.tipSignature.size() >= 1 && data.tipSignature.size() <= 500
         && data.competition is string && data.competition.size() >= 1 && data.competition.size() <= 180
@@ -416,6 +414,17 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLogoUrl(url) {
+      return url is string
+        && url.size() <= 120000
+        && (
+          url == ''
+          || url.matches('^https://[^\\s]+$')
+          || url.matches('^/[^\\s]*$')
+          || url.matches('^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
     function isValidAppGlobalConfig(data) {
       return data.keys().hasAll([
           'appName',
@@ -434,7 +443,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'appName',
+          'appLogoUrl',
           'announcementBanner',
+          'bannerLogoUrl',
+          'bannerLogoEnabled',
           'maintenanceMode',
           'bettingMenuEnabled',
           'defaultChampionshipScope',
@@ -448,7 +460,10 @@ service cloud.firestore {
           'updatedAt'
         ])
         && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80
+        && (!('appLogoUrl' in data) || isValidLogoUrl(data.appLogoUrl))
         && data.announcementBanner is string && data.announcementBanner.size() <= 280
+        && (!('bannerLogoUrl' in data) || isValidLogoUrl(data.bannerLogoUrl))
+        && (!('bannerLogoEnabled' in data) || data.bannerLogoEnabled is bool)
         && data.maintenanceMode is bool
         && data.bettingMenuEnabled is bool
         && data.defaultChampionshipScope is string && data.defaultChampionshipScope.size() <= 20 && data.defaultChampionshipScope in ['brasil', 'principais', 'todos']
@@ -603,6 +618,62 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isValidId(analysisId) && isActiveOwner(userId);
     }
 
+    function isValidMultipleSlipUpdate(data, userId, multipleId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'id',
+          'tipSignature',
+          'competition',
+          'leagueSlug',
+          'dayFilter',
+          'legs',
+          'combinedProbabilityPct',
+          'totalOdd',
+          'stake',
+          'potentialReturn',
+          'status',
+          'savedAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'id',
+          'tipSignature',
+          'competition',
+          'leagueSlug',
+          'dayFilter',
+          'legs',
+          'combinedProbabilityPct',
+          'totalOdd',
+          'stake',
+          'potentialReturn',
+          'status',
+          'betType',
+          'cashedOutAmount',
+          'cashedOutAt',
+          'source',
+          'bookmaker',
+          'notes',
+          'resolvedAt',
+          'savedAtIso',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.id == multipleId
+        && data.legs is list && data.legs.size() >= 1 && data.legs.size() <= 20
+        && data.legs[0] is map
+        && ('status' in data.legs[0])
+        && data.legs[0].status is string && data.legs[0].status.size() <= 20 && data.legs[0].status in ['pending', 'won', 'lost', 'cancelled']
+        && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'won', 'lost', 'cashed_out', 'cancelled']
+        && (data.status != 'cashed_out' || (('cashedOutAmount' in data) && data.cashedOutAmount is number && data.cashedOutAmount >= 0 && data.cashedOutAmount <= 100000000 && ('cashedOutAt' in data) && isValidIsoDate(data.cashedOutAt)))
+        && (!('resolvedAt' in data) || isValidIsoDate(data.resolvedAt))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Saved Multiple Slips / Hot Tips / Imported Bet Slips (Strictly private per active owner; terminal status lock)
     match /users/{userId}/multiples/{multipleId} {
       allow get: if isValidId(userId) && isValidId(multipleId) && isActiveOwner(userId);
@@ -615,26 +686,37 @@ service cloud.firestore {
         && isActiveOwner(userId);
       allow update: if isValidId(userId)
         && isValidId(multipleId)
-        && isValidMultipleSlip(incoming(), userId, multipleId)
+        && isValidMultipleSlipUpdate(incoming(), userId, multipleId)
         && incoming().ownerId == existing().ownerId
         && incoming().id == existing().id
-        && incoming().tipSignature == existing().tipSignature
-        && incoming().stake == existing().stake
-        && incoming().totalOdd == existing().totalOdd
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          (existing().status == 'pending'
-            && incoming().status in ['pending', 'won', 'lost', 'cancelled']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'status', 'resolvedAt', 'updatedAt']))
-          || (existing().status == 'pending'
-            && incoming().status == 'cashed_out'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cashedOutAmount', 'cashedOutAt', 'resolvedAt', 'updatedAt']))
-          || (existing().status in ['won', 'lost', 'cancelled']
-            && incoming().status == existing().status
-            && (!('resolvedAt' in existing()) || incoming().resolvedAt == existing().resolvedAt)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'resolvedAt', 'updatedAt']))
-        )
+        && existing().status == 'pending'
+        && incoming().status in ['pending', 'won', 'lost', 'cancelled']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'status', 'resolvedAt', 'updatedAt'])
+        && isActiveOwner(userId);
+      allow update: if isValidId(userId)
+        && isValidId(multipleId)
+        && isValidMultipleSlipUpdate(incoming(), userId, multipleId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && incoming().status == 'cashed_out'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cashedOutAmount', 'cashedOutAt', 'resolvedAt', 'updatedAt'])
+        && isActiveOwner(userId);
+      allow update: if isValidId(userId)
+        && isValidId(multipleId)
+        && isValidMultipleSlipUpdate(incoming(), userId, multipleId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status in ['won', 'lost', 'cancelled']
+        && incoming().status == existing().status
+        && (!('resolvedAt' in existing()) || (('resolvedAt' in incoming()) && incoming().resolvedAt == existing().resolvedAt))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'resolvedAt', 'updatedAt'])
         && isActiveOwner(userId);
       allow delete: if isValidId(userId) && isValidId(multipleId) && isActiveOwner(userId);
     }
@@ -655,7 +737,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'appName',
+          'appLogoUrl',
           'announcementBanner',
+          'bannerLogoUrl',
+          'bannerLogoEnabled',
           'maintenanceMode',
           'bettingMenuEnabled',
           'defaultChampionshipScope',
