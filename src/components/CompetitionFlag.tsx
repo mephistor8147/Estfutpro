@@ -274,7 +274,7 @@ const REGION_LABELS: Record<CompetitionFlagRegion, string> = {
 interface CompetitionFlagProps {
   leagueSlug?: string;
   competition?: string;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
   className?: string;
 }
 
@@ -286,7 +286,12 @@ export const CompetitionFlag: React.FC<CompetitionFlagProps> = ({
 }) => {
   const region = resolveCompetitionRegion(leagueSlug, competition);
   const label = REGION_LABELS[region];
-  const dims = size === 'md' ? 'w-5 h-3.5' : 'w-4 h-[11px]';
+  const dims =
+    size === 'lg'
+      ? 'w-6 h-4'
+      : size === 'md'
+        ? 'w-5 h-3.5'
+        : 'w-4 h-[11px]';
 
   return (
     <span

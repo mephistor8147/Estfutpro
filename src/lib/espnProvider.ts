@@ -38,6 +38,11 @@ import {
 } from './poisson.js';
 import { computeLiveInPlayMarkets } from './sportsbookEngine.js';
 import { buildSuperMultiComboCards } from './superComboBuilder.js';
+import {
+  hasActiveKickoffTimeWindow,
+  isTimestampWithinTimeWindow,
+  type KickoffTimeWindow,
+} from './kickoffTimeFilter.js';
 
 interface EspnSearchTeam {
   id: string;
@@ -2072,7 +2077,8 @@ function extractCalendarDates(scoreboardJson: any, todayIso: string, maxDates = 
 export async function buildMultipleTipViaEspn(
   leagueKey = 'today',
   desiredCount = 3,
-  dayFilterInput: MultipleDayFilter | boolean = 'all'
+  dayFilterInput: MultipleDayFilter | boolean = 'all',
+  kickoffWindow?: KickoffTimeWindow
 ): Promise<SerieAMultipleTip | null> {
   const targetCount =
     desiredCount === 4 || desiredCount === 5 || desiredCount === 10 ? desiredCount : 3;
@@ -2324,10 +2330,15 @@ export async function buildMultipleTipViaEspn(
     }
   }
 
-  const allUpcoming = Array.from(upcomingMap.values()).sort((a, b) => {
-    if (a.tier !== b.tier) return a.tier - b.tier;
-    return a.timestamp - b.timestamp;
-  });
+  const timeFilterActive = hasActiveKickoffTimeWindow(kickoffWindow);
+  const allUpcoming = Array.from(upcomingMap.values())
+    .filter((m) =>
+      timeFilterActive ? isTimestampWithinTimeWindow(m.timestamp, kickoffWindow) : true
+    )
+    .sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      return a.timestamp - b.timestamp;
+    });
 
   let candidateMatches: CandidateMatch[];
   if (isWorldMix) {

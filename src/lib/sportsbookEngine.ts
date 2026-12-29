@@ -1647,10 +1647,6 @@ export function buildLegFromAnalysisPayload(
       : null;
 
   return {
-    eventId: `${fixture.leagueSlug || 'custom'}-${homeName}-${awayName}`.replace(
-      /\s+/g,
-      '-'
-    ).toLowerCase(),
     leagueSlug: fixture.leagueSlug || 'world',
     homeTeam: homeName,
     awayTeam: awayName,

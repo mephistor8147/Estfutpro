@@ -20,6 +20,11 @@ import type {
 import { computePoissonMarketsFromLambdas } from './poisson.js';
 import { computeLiveInPlayMarkets } from './sportsbookEngine.js';
 import { buildSuperMultiComboCards } from './superComboBuilder.js';
+import {
+  hasActiveKickoffTimeWindow,
+  isTimestampWithinTimeWindow,
+  type KickoffTimeWindow,
+} from './kickoffTimeFilter.js';
 
 const FLASHSCORE_BR_FEED_BASE = 'https://global.flashscore.ninja/401/x/feed/';
 const FLASHSCORE_EN_FEED_BASE = 'https://global.flashscore.ninja/2/x/feed/';
@@ -1718,7 +1723,8 @@ function sortFlashscoreTipCandidates(matches: FlashscoreRawMatch[]): FlashscoreR
 export async function buildMultipleTipViaFlashscore(
   leagueKey: string,
   legCount: number,
-  dayFilter: MultipleDayFilter
+  dayFilter: MultipleDayFilter,
+  kickoffWindow?: KickoffTimeWindow
 ): Promise<SerieAMultipleTip | null> {
   const now = Date.now();
   const todayBrtIso = BRT_DAY_FORMATTER.format(new Date(now));
@@ -1740,6 +1746,11 @@ export async function buildMultipleTipViaFlashscore(
   }
 
   let dayScoped = filterMatchesByDay(allUnique, dayFilter, todayBrtIso, tomorrowBrtIso);
+  if (hasActiveKickoffTimeWindow(kickoffWindow)) {
+    dayScoped = dayScoped.filter((m) =>
+      isTimestampWithinTimeWindow(m.timestamp, kickoffWindow)
+    );
+  }
   if (dayScoped.length === 0) return null;
 
   const isGlobalKey =

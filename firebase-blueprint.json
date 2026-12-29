@@ -392,6 +392,17 @@
         },
         "oddsMarginPct": { "type": "number" },
         "minTipProbabilityPct": { "type": "number" },
+        "tipsTimeFilterEnabled": { "type": "boolean" },
+        "tipsStartTime": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^$|^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "tipsEndTime": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^$|^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
         "updatedByUid": {
           "type": "string",
           "maxLength": 128,

@@ -244,7 +244,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 leading-tight break-words">
+                <h1 className="font-display text-[48px] font-bold text-slate-900 dark:text-slate-100 leading-[1.08] break-words">
                   {effectiveName}
                 </h1>
                 <span
@@ -445,7 +445,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Flame className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                <h2 className="font-display text-[36px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                   Últimas múltiplas e bilhetes
                 </h2>
               </div>
@@ -514,7 +514,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <BookmarkCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                <h2 className="font-display text-[36px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                   Últimas análises 1X2
                 </h2>
               </div>
@@ -567,7 +567,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+            <h2 className="font-display text-[36px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
               Preferências sincronizadas
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">

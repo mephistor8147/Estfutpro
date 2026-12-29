@@ -71,9 +71,14 @@ function getCategoryBadgeClass(category: SuperTipMarketCategory): string {
 }
 
 function parseLocaleDecimal(raw: string): number {
-  const cleaned = raw.replace(/\s/g, '').replace(',', '.');
+  const trimmed = raw.trim().replace(/\s+/g, '');
+  if (!trimmed) return 0;
+  const cleaned =
+    trimmed.includes(',') && trimmed.includes('.')
+      ? trimmed.replace(/\./g, '').replace(',', '.')
+      : trimmed.replace(',', '.');
   const num = Number(cleaned);
-  return Number.isFinite(num) && num >= 0 ? num : 0;
+  return Number.isFinite(num) && num >= 0 ? num : NaN;
 }
 
 function computeFairOdd(probPct: number): number {
@@ -109,10 +114,12 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
 
   const [legOddInputs, setLegOddInputs] = useState<string[]>([]);
   const [comboOddInputs, setComboOddInputs] = useState<string[]>([]);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setMode(initialMode);
+      setSaveError(null);
     }
   }, [isOpen, initialMode]);
 
@@ -233,7 +240,8 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
     [sameGameCombos, comboOddInputs]
   );
 
-  const stake = useMemo(() => parseLocaleDecimal(stakeInput), [stakeInput]);
+  const parsedStakeRaw = useMemo(() => parseLocaleDecimal(stakeInput), [stakeInput]);
+  const stake = Number.isFinite(parsedStakeRaw) ? parsedStakeRaw : 0;
 
   const multipleMetrics = useMemo(() => {
     if (resolvedLegs.length === 0) {
@@ -286,9 +294,41 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
   const getSingleSignature = (leg: SerieAMultipleLeg) =>
     `custom-single::${leg.homeTeam}|${leg.awayTeam}|${leg.marketLabel}`;
 
+  const validateSlipNumbers = (
+    totalOdd: number,
+    potentialReturn: number,
+    legsCount: number
+  ): string | null => {
+    if (legsCount < 1 || legsCount > 20) {
+      return 'O bilhete deve conter entre 1 e 20 seleções.';
+    }
+    if (!Number.isFinite(parsedStakeRaw) || stake <= 0 || stake > 10000000) {
+      return 'Informe um valor de aposta válido maior que R$ 0,00.';
+    }
+    if (!Number.isFinite(totalOdd) || totalOdd < 1 || totalOdd > 100000) {
+      return 'Odd total fora do limite permitido (1,00 a 100.000,00).';
+    }
+    if (!Number.isFinite(potentialReturn) || potentialReturn > 100000000) {
+      return 'Retorno potencial acima do limite máximo permitido.';
+    }
+    return null;
+  };
+
+  const clampLegOdd = (rawOdd: number, fallbackProb: number): number => {
+    const candidate =
+      Number.isFinite(rawOdd) && rawOdd >= 1 ? rawOdd : computeFairOdd(fallbackProb);
+    return Number(Math.min(10000, Math.max(1, candidate)).toFixed(2));
+  };
+
   const handleSaveSingle = (leg: SerieAMultipleLeg, idx: number) => {
-    const odd = parsedLegOdds[idx] ?? computeFairOdd(leg.probabilityPct);
+    setSaveError(null);
+    const odd = clampLegOdd(parsedLegOdds[idx] ?? 0, leg.probabilityPct);
     const safeReturn = Number((stake * odd).toFixed(2));
+    const errMsg = validateSlipNumbers(odd, safeReturn, 1);
+    if (errMsg) {
+      setSaveError(errMsg);
+      return;
+    }
     onSaveSlip({
       signature: getSingleSignature(leg),
       title: `${leg.homeTeam} × ${leg.awayTeam}`,
@@ -310,9 +350,19 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
   };
 
   const handleSaveMultiple = () => {
+    setSaveError(null);
     if (resolvedLegs.length < 2) return;
+    if (resolvedLegs.length > 20) {
+      setSaveError('Selecione no máximo 20 jogos para salvar uma múltipla.');
+      return;
+    }
     const totalOdd = multipleMetrics.totalOdd;
     const potentialReturn = Number((stake * totalOdd).toFixed(2));
+    const errMsg = validateSlipNumbers(totalOdd, potentialReturn, resolvedLegs.length);
+    if (errMsg) {
+      setSaveError(errMsg);
+      return;
+    }
     const uniqueLeagues = Array.from(
       new Set(resolvedLegs.map((l) => l.competition).filter(Boolean))
     );
@@ -327,9 +377,9 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
       leagueSlug:
         uniqueLeagues.length === 1 ? resolvedLegs[0].leagueSlug || 'world' : 'world',
       betType: 'multiple',
-      legs: resolvedLegs.slice(0, 20).map((leg, idx) => ({
+      legs: resolvedLegs.map((leg, idx) => ({
         ...leg,
-        odd: parsedLegOdds[idx] ?? computeFairOdd(leg.probabilityPct),
+        odd: clampLegOdd(parsedLegOdds[idx] ?? 0, leg.probabilityPct),
         status: 'pending',
       })),
       combinedProbabilityPct: multipleMetrics.combinedProbabilityPct,
@@ -341,14 +391,44 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
   };
 
   const handleSaveCombined = () => {
+    setSaveError(null);
     if (sameGameCombos.length === 0) return;
+    const expandedLegs = sameGameCombos.flatMap((combo, comboIdx) =>
+      combo.picks.map((pick) => ({
+        ...pick,
+        odd: clampLegOdd(pick.fairOdd, pick.probabilityPct),
+        comboCombinedProbabilityPct: combo.combinedProbabilityPct,
+        comboFairOdd: clampLegOdd(
+          parsedComboOdds[comboIdx] ?? combo.fairOddEstimate,
+          combo.combinedProbabilityPct
+        ),
+        expectedCardsTotal:
+          combo.expectedCardsTotal ?? pick.expectedCardsTotal ?? null,
+        expectedCornersTotal:
+          combo.expectedCornersTotal ?? pick.expectedCornersTotal ?? null,
+        status: 'pending' as const,
+      }))
+    );
+    if (expandedLegs.length > 20) {
+      setSaveError(
+        `Esta combinada soma ${expandedLegs.length} seleções (limite máximo: 20). Reduza os mercados por jogo ou a quantidade de partidas.`
+      );
+      return;
+    }
     const totalOdd = combinedMetrics.totalOdd;
     const potentialReturn = Number((stake * totalOdd).toFixed(2));
+    const errMsg = validateSlipNumbers(totalOdd, potentialReturn, expandedLegs.length);
+    if (errMsg) {
+      setSaveError(errMsg);
+      return;
+    }
     const uniqueLeagues = Array.from(
       new Set(sameGameCombos.map((c) => c.competition).filter(Boolean))
     );
-    const compTitle =
-      uniqueLeagues.length === 1
+    const isSingleMatchCombined = sameGameCombos.length === 1;
+    const compTitle = isSingleMatchCombined
+      ? `Criar Aposta · ${sameGameCombos[0].homeTeam} × ${sameGameCombos[0].awayTeam}`
+      : uniqueLeagues.length === 1
         ? `${uniqueLeagues[0]} · Múltipla + Combinada`
         : 'Seleção de Jogos · Múltipla + Combinada';
 
@@ -357,27 +437,15 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
       title: compTitle,
       leagueSlug:
         uniqueLeagues.length === 1 ? sameGameCombos[0].leagueSlug || 'world' : 'world',
-      betType: 'multiple',
-      legs: sameGameCombos
-        .flatMap((combo, comboIdx) =>
-          combo.picks.map((pick) => ({
-            ...pick,
-            odd: pick.fairOdd,
-            comboCombinedProbabilityPct: combo.combinedProbabilityPct,
-            comboFairOdd: parsedComboOdds[comboIdx] ?? combo.fairOddEstimate,
-            expectedCardsTotal:
-              combo.expectedCardsTotal ?? pick.expectedCardsTotal ?? null,
-            expectedCornersTotal:
-              combo.expectedCornersTotal ?? pick.expectedCornersTotal ?? null,
-            status: 'pending' as const,
-          }))
-        )
-        .slice(0, 20),
+      betType: isSingleMatchCombined ? 'sgp' : 'multiple',
+      legs: expandedLegs,
       combinedProbabilityPct: combinedMetrics.combinedProbabilityPct,
       totalOdd,
       stake,
       potentialReturn,
-      notes: `Jogos selecionados · Múltipla + Combinada (${sameGameCombos.length} jogos · ${effectivePicksPerMatch} mercados/jogo · Poisson)`,
+      notes: isSingleMatchCombined
+        ? `Criar Aposta (SGP) em Jogos (${effectivePicksPerMatch} mercados · Poisson)`
+        : `Jogos selecionados · Múltipla + Combinada (${sameGameCombos.length} jogos · ${effectivePicksPerMatch} mercados/jogo · Poisson)`,
     });
   };
 
@@ -981,7 +1049,16 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
 
         {/* Sticky Footer: Stake + Totals + Save */}
         {!isLoading && resolvedLegs.length > 0 && (
-          <div className="px-4 sm:px-5 py-3 border-t border-slate-200/90 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/80 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="px-4 sm:px-5 py-3 border-t border-slate-200/90 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/80 space-y-2 shrink-0">
+            {saveError && (
+              <p
+                role="alert"
+                className="text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 rounded-xl px-3 py-2"
+              >
+                {saveError}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
                 <span className="font-semibold">Valor (R$)</span>
@@ -989,7 +1066,10 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
                   type="text"
                   inputMode="decimal"
                   value={stakeInput}
-                  onChange={(e) => setStakeInput(e.target.value)}
+                  onChange={(e) => {
+                    setStakeInput(e.target.value);
+                    if (saveError) setSaveError(null);
+                  }}
                   className="w-20 min-h-[40px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs font-bold text-center text-slate-900 dark:text-slate-100"
                 />
               </label>
@@ -1081,6 +1161,7 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
                 )}
               </button>
             )}
+            </div>
           </div>
         )}
       </div>

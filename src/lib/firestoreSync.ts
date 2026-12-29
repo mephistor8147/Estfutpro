@@ -18,6 +18,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
+import { sanitizeTimeHHMM } from './kickoffTimeFilter.ts';
 import type {
   AppGlobalConfig,
   AppSettings,
@@ -68,6 +69,9 @@ export const DEFAULT_APP_GLOBAL_CONFIG: AppGlobalConfig = {
   defaultSearchWindow: 'week',
   oddsMarginPct: 5,
   minTipProbabilityPct: 60,
+  tipsTimeFilterEnabled: false,
+  tipsStartTime: '',
+  tipsEndTime: '',
 };
 
 function sanitizeLogoUrl(raw: unknown): string {
@@ -890,7 +894,7 @@ export async function updateUserMultipleSlip(
           ? rawServerStatus
           : 'pending';
 
-      if (serverStatus === 'cashed_out') {
+      if (serverStatus === 'cashed_out' || serverStatus === 'won') {
         return;
       }
 
@@ -931,7 +935,6 @@ export async function updateUserMultipleSlip(
       let resolvedAtChanged = false;
 
       if (
-        serverStatus === 'won' ||
         serverStatus === 'lost' ||
         serverStatus === 'cancelled'
       ) {
@@ -1328,6 +1331,9 @@ export function subscribeAppGlobalConfig(
             : 'week',
         oddsMarginPct: clampNum(d.oddsMarginPct, 0, 20, 5),
         minTipProbabilityPct: clampNum(d.minTipProbabilityPct, 50, 90, 60),
+        tipsTimeFilterEnabled: Boolean(d.tipsTimeFilterEnabled),
+        tipsStartTime: sanitizeTimeHHMM(d.tipsStartTime),
+        tipsEndTime: sanitizeTimeHHMM(d.tipsEndTime),
         updatedAt: d.updatedAt ? toIsoString(d.updatedAt) : undefined,
         updatedByEmail: d.updatedByEmail ? String(d.updatedByEmail) : undefined,
       });
@@ -1357,6 +1363,9 @@ const APP_CONFIG_ALLOWED_KEYS = new Set([
   'defaultSearchWindow',
   'oddsMarginPct',
   'minTipProbabilityPct',
+  'tipsTimeFilterEnabled',
+  'tipsStartTime',
+  'tipsEndTime',
   'updatedByUid',
   'updatedByEmail',
   'createdAt',
@@ -1400,6 +1409,9 @@ export async function saveAppGlobalConfig(
         : 'week',
     oddsMarginPct: clampNum(config.oddsMarginPct, 0, 20, 5),
     minTipProbabilityPct: clampNum(config.minTipProbabilityPct, 50, 90, 60),
+    tipsTimeFilterEnabled: Boolean(config.tipsTimeFilterEnabled),
+    tipsStartTime: sanitizeTimeHHMM(config.tipsStartTime),
+    tipsEndTime: sanitizeTimeHHMM(config.tipsEndTime),
     updatedByUid: adminUser.uid,
     updatedByEmail: clampStr(adminEmail, 254),
     updatedAt: serverTimestamp(),

@@ -21,6 +21,10 @@ import {
   resolveApiError,
   resolveGeminiApiKey,
 } from './src/lib/analyzeService.js';
+import {
+  formatKickoffWindowLabel,
+  sanitizeTimeHHMM,
+} from './src/lib/kickoffTimeFilter.js';
 
 dotenv.config();
 
@@ -154,14 +158,60 @@ async function startServer() {
             ? 'today'
             : 'all';
 
+      const startTime = sanitizeTimeHHMM(
+        typeof req.body?.startTime === 'string'
+          ? req.body.startTime
+          : typeof req.query?.startTime === 'string'
+            ? req.query.startTime
+            : ''
+      );
+      const endTime = sanitizeTimeHHMM(
+        typeof req.body?.endTime === 'string'
+          ? req.body.endTime
+          : typeof req.query?.endTime === 'string'
+            ? req.query.endTime
+            : ''
+      );
+      const kickoffWindow =
+        startTime || endTime
+          ? {
+              ...(startTime ? { startTime } : {}),
+              ...(endTime ? { endTime } : {}),
+            }
+          : undefined;
+
       const tip = await getSerieAMultipleService(
         forceRefresh,
         league,
         Number(countRaw),
-        dayFilter
+        dayFilter,
+        kickoffWindow
       );
       res.json(tip);
     } catch (error: any) {
+      if (error?.message === 'NO_TIME_WINDOW_MULTIPLE_MATCHES') {
+        const startTime = sanitizeTimeHHMM(
+          typeof req.body?.startTime === 'string'
+            ? req.body.startTime
+            : typeof req.query?.startTime === 'string'
+              ? req.query.startTime
+              : ''
+        );
+        const endTime = sanitizeTimeHHMM(
+          typeof req.body?.endTime === 'string'
+            ? req.body.endTime
+            : typeof req.query?.endTime === 'string'
+              ? req.query.endTime
+              : ''
+        );
+        const label = formatKickoffWindowLabel(startTime, endTime);
+        res.status(404).json({
+          error: label
+            ? `Nenhum jogo encontrado no horário de ${label} (Brasília) para este filtro. Ajuste o intervalo no painel Admin ou tente outro dia.`
+            : 'Nenhum jogo encontrado na faixa de horário configurada. Ajuste o intervalo no painel Admin.',
+        });
+        return;
+      }
       if (error?.message === 'NO_TOMORROW_MULTIPLE_MATCHES') {
         res.status(404).json({
           error:

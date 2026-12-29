@@ -6,7 +6,7 @@ interface TeamCrestProps {
   primaryColor?: string;
   secondaryColor?: string;
   logoUrl?: string;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'fill';
 }
 
 export const TeamCrest: React.FC<TeamCrestProps> = ({
@@ -25,31 +25,37 @@ export const TeamCrest: React.FC<TeamCrestProps> = ({
   }, [logoUrl]);
 
   const shieldDimensions =
-    size === 'lg'
-      ? 'w-14 h-16'
-      : size === 'sm'
-        ? 'w-8 h-9'
-        : size === 'xs'
-          ? 'w-6 h-6'
-          : 'w-11 h-12';
+    size === 'fill'
+      ? 'w-full h-full'
+      : size === 'lg'
+        ? 'w-14 h-16'
+        : size === 'sm'
+          ? 'w-8 h-9'
+          : size === 'xs'
+            ? 'w-6 h-6'
+            : 'w-11 h-12';
 
   const imgBoxDimensions =
-    size === 'lg'
-      ? 'w-14 h-14'
-      : size === 'sm'
-        ? 'w-8 h-8'
-        : size === 'xs'
-          ? 'w-6 h-6'
-          : 'w-11 h-11';
+    size === 'fill'
+      ? 'w-full h-full'
+      : size === 'lg'
+        ? 'w-14 h-14'
+        : size === 'sm'
+          ? 'w-8 h-8'
+          : size === 'xs'
+            ? 'w-6 h-6'
+            : 'w-11 h-11';
 
   const fontSize =
-    size === 'lg'
-      ? 'text-[13px]'
-      : size === 'sm'
-        ? 'text-[9px]'
-        : size === 'xs'
-          ? 'text-[7px]'
-          : 'text-[11px]';
+    size === 'fill'
+      ? 'text-[10px] sm:text-[11px]'
+      : size === 'lg'
+        ? 'text-[13px]'
+        : size === 'sm'
+          ? 'text-[9px]'
+          : size === 'xs'
+            ? 'text-[7px]'
+            : 'text-[11px]';
 
   if (logoUrl && !imgError) {
     return (

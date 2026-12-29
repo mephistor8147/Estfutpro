@@ -225,7 +225,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+                <h2 className="font-display text-[40px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                   {authUser ? 'Painel do usuário' : 'Backup e sincronização na nuvem'}
                 </h2>
                 {authUser && (
@@ -332,7 +332,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+            <h2 className="font-display text-[40px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
               Aparência e campeonatos
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -422,7 +422,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <Filter className="w-4 h-4" />
           </div>
           <div>
-            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+            <h2 className="font-display text-[40px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
               Preferência de pesquisa de jogos
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -575,7 +575,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Bell className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+              <h2 className="font-display text-[40px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                 Ajustes de notificação
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">

@@ -394,7 +394,7 @@ export const TeamPerformanceRadar: React.FC<TeamPerformanceRadarProps> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <Activity className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            <h3 className="text-[32px] leading-[1.12] font-semibold text-slate-900 dark:text-slate-100 break-words">
               Comparador visual de desempenho
             </h3>
           </div>

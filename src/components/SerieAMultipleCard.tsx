@@ -70,6 +70,7 @@ interface SerieAMultipleCardProps {
   selectedLeague: string;
   selectedCount: 3 | 4 | 5 | 10;
   dayFilter: MultipleDayFilter;
+  kickoffWindowLabel?: string;
   isLoading: boolean;
   error: string | null;
   isSavedInHistory: boolean;
@@ -185,6 +186,7 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   selectedLeague,
   selectedCount,
   dayFilter,
+  kickoffWindowLabel,
   isLoading,
   error,
   isSavedInHistory,
@@ -665,11 +667,17 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
       <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-3 mb-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Flame className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight text-balance">
+              <h2 className="font-display text-[40px] sm:text-[48px] font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-[1.08] text-balance break-words">
                 Dicas quentes
               </h2>
+              {kickoffWindowLabel && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{kickoffWindowLabel}</span>
+                </span>
+              )}
             </div>
 
             {canUseHistory && multipleHistorySummary.total > 0 && (

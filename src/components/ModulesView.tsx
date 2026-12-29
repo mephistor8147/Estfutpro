@@ -160,7 +160,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
               <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                <h3 className="text-[32px] leading-[1.12] font-semibold text-slate-900 dark:text-slate-100 break-words">
                   Matriz de placares prováveis (Poisson)
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -310,7 +310,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
           {/* Breakdown + Interactive Contextual Sensitivity */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-3">
+              <h3 className="text-[32px] leading-[1.12] font-semibold text-slate-900 dark:text-slate-100 mb-3 break-words">
                 Composição do modelo matemático
               </h3>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs sm:text-sm">
@@ -385,7 +385,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
             <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div className="min-w-0">
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  <h3 className="text-[32px] leading-[1.12] font-semibold text-slate-900 dark:text-slate-100 break-words">
                     Simulador de peso e impacto contextual
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -681,7 +681,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
       {/* MODULE 2: HEAD TO HEAD */}
       {activeSubTab === 'h2h' && (
         <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
-          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-4">
+          <h3 className="text-[32px] leading-[1.12] font-semibold text-slate-900 dark:text-slate-100 mb-4 break-words">
             Módulo 2 — Confrontos diretos
           </h3>
 
@@ -755,7 +755,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
       {activeSubTab === 'standings' && (
         <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
           <div className="mb-4">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            <h3 className="text-[32px] leading-[1.12] font-semibold text-slate-900 dark:text-slate-100 break-words">
               Módulo 3 — Classificação no campeonato
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
@@ -855,7 +855,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
       {activeSubTab === 'complementary' && (
         <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
           <div className="mb-4">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            <h3 className="text-[32px] leading-[1.12] font-semibold text-slate-900 dark:text-slate-100 break-words">
               Módulo 4 — Estatísticas complementares
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -1029,7 +1029,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
       {activeSubTab === 'context' && (
         <div className="space-y-4">
           <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-3">
+            <h3 className="text-[32px] leading-[1.12] font-semibold text-slate-900 dark:text-slate-100 mb-3 break-words">
               Módulo 5 — Fatores que influenciam o resultado
             </h3>
             <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">

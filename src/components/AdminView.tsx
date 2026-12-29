@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import {
   Ban,
   CheckCircle2,
+  Clock,
   Image as ImageIcon,
   Lock,
   LogIn,
@@ -31,6 +32,7 @@ import {
   saveAppGlobalConfig,
   subscribeAllUserAccounts,
 } from '../lib/firestoreSync.ts';
+import { formatKickoffWindowLabel } from '../lib/kickoffTimeFilter.ts';
 
 interface AdminViewProps {
   authUser: User | null;
@@ -68,7 +70,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [updatingUid, setUpdatingUid] = useState<string | null>(null);
 
   const [savingSwitchKey, setSavingSwitchKey] = useState<
-    'maintenanceMode' | 'bettingMenuEnabled' | 'bannerLogoEnabled' | null
+    | 'maintenanceMode'
+    | 'bettingMenuEnabled'
+    | 'bannerLogoEnabled'
+    | 'tipsTimeFilterEnabled'
+    | null
   >(null);
   const [appLogoPreviewError, setAppLogoPreviewError] = useState(false);
   const [bannerLogoPreviewError, setBannerLogoPreviewError] = useState(false);
@@ -285,7 +291,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   };
 
   const handleToggleGlobalSwitch = async (
-    key: 'maintenanceMode' | 'bettingMenuEnabled' | 'bannerLogoEnabled'
+    key:
+      | 'maintenanceMode'
+      | 'bettingMenuEnabled'
+      | 'bannerLogoEnabled'
+      | 'tipsTimeFilterEnabled'
   ) => {
     if (!authUser || !isAdmin || savingSwitchKey) return;
     const nextValue = !draftConfig[key];
@@ -308,9 +318,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
             ? nextValue
               ? 'Logotipo do banner ATIVADO para todos os usuários.'
               : 'Logotipo do banner DESATIVADO.'
-            : nextValue
-              ? 'Menu Apostas habilitado para todos os usuários.'
-              : 'Menu Apostas ocultado para usuários padrão.'
+            : key === 'tipsTimeFilterEnabled'
+              ? nextValue
+                ? 'Filtro de horário em Dicas Quentes ATIVADO.'
+                : 'Filtro de horário em Dicas Quentes DESATIVADO.'
+              : nextValue
+                ? 'Menu Apostas habilitado para todos os usuários.'
+                : 'Menu Apostas ocultado para usuários padrão.'
       );
       setTimeout(() => setConfigFeedback(null), 4000);
     } catch (err: unknown) {
@@ -363,7 +377,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center mx-auto">
           <Lock className="w-6 h-6" />
         </div>
-        <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 mt-4">
+        <h2 className="font-display text-[48px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 mt-4 break-words">
           Menu administrativo restrito
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
@@ -388,7 +402,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto">
           <ShieldAlert className="w-6 h-6" />
         </div>
-        <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 mt-4">
+        <h2 className="font-display text-[48px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 mt-4 break-words">
           Acesso exclusivo para administradores
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
@@ -408,7 +422,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+              <h2 className="font-display text-[48px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                 Administração do aplicativo
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -824,6 +838,114 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <option value="week">Próximos 7 dias</option>
               </select>
             </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
+                  <Clock className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span>Filtro extra de horário no menu Dicas</span>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      draftConfig.tipsTimeFilterEnabled
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {savingSwitchKey === 'tipsTimeFilterEnabled'
+                      ? 'Salvando...'
+                      : draftConfig.tipsTimeFilterEnabled
+                        ? formatKickoffWindowLabel(
+                            draftConfig.tipsStartTime,
+                            draftConfig.tipsEndTime
+                          )
+                          ? `· Ativo (${formatKickoffWindowLabel(
+                              draftConfig.tipsStartTime,
+                              draftConfig.tipsEndTime
+                            )})`
+                          : '· Ativo (defina as horas)'
+                        : '· Desligado'}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Restringe as partidas buscadas em Dicas Quentes por horário de início (Brasília), ex.: 10:00 até 16:00.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Ativar filtro extra de horário no menu Dicas"
+                aria-checked={Boolean(draftConfig.tipsTimeFilterEnabled)}
+                disabled={savingSwitchKey === 'tipsTimeFilterEnabled'}
+                onClick={() => void handleToggleGlobalSwitch('tipsTimeFilterEnabled')}
+                className="min-h-[44px] min-w-[52px] inline-flex items-center justify-end shrink-0 disabled:opacity-60"
+              >
+                <span
+                  className={`w-12 h-7 rounded-full transition-colors p-1 flex items-center ${
+                    draftConfig.tipsTimeFilterEnabled
+                      ? 'bg-emerald-600 justify-end'
+                      : 'bg-slate-300 dark:bg-slate-700 justify-start'
+                  }`}
+                >
+                  <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+                </span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Horário inicial (BRT)
+                </label>
+                <input
+                  type="time"
+                  value={draftConfig.tipsStartTime || ''}
+                  onChange={(e) =>
+                    setDraftConfig((c) => ({
+                      ...c,
+                      tipsStartTime: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Horário final (BRT)
+                </label>
+                <input
+                  type="time"
+                  value={draftConfig.tipsEndTime || ''}
+                  onChange={(e) =>
+                    setDraftConfig((c) => ({
+                      ...c,
+                      tipsEndTime: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftConfig((c) => ({
+                    ...c,
+                    tipsStartTime: '',
+                    tipsEndTime: '',
+                  }))
+                }
+                disabled={!draftConfig.tipsStartTime && !draftConfig.tipsEndTime}
+                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 disabled:opacity-50 transition-colors"
+              >
+                Limpar horário
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Dica: deixe inicial ou final em branco para filtrar apenas um limite. Faixas noturnas (ex.: 22:00 até 02:00) também são aceitas. Clique em &quot;Salvar configurações globais&quot; após alterar os horários.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">

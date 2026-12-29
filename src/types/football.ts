@@ -338,6 +338,9 @@ export interface AppGlobalConfig {
   defaultSearchWindow: MatchSearchWindow;
   oddsMarginPct: number;
   minTipProbabilityPct: number;
+  tipsTimeFilterEnabled?: boolean;
+  tipsStartTime?: string;
+  tipsEndTime?: string;
   updatedAt?: string;
   updatedByEmail?: string;
 }

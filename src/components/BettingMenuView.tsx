@@ -147,6 +147,19 @@ interface OddButtonOption {
 }
 
 const STAKE_PRESETS = [10, 25, 50, 100];
+const MAX_SLIP_ITEMS = 15;
+const MAX_SLIP_LEGS = 20;
+
+function parseLocaleDecimal(raw: string): number {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!cleaned) return 0;
+  const normalized =
+    cleaned.includes(',') && cleaned.includes('.')
+      ? cleaned.replace(/\./g, '').replace(',', '.')
+      : cleaned.replace(',', '.');
+  const num = Number(normalized);
+  return Number.isFinite(num) && num >= 0 ? num : NaN;
+}
 
 export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
   data,
@@ -179,6 +192,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
   const [slipPanelTab, setSlipPanelTab] = useState<'slip' | 'open'>('slip');
   const [stakeInput, setStakeInput] = useState('25');
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [slipError, setSlipError] = useState<string | null>(null);
   const [cashOutFeedback, setCashOutFeedback] = useState<string | null>(null);
   const [confirmingCashOutId, setConfirmingCashOutId] = useState<string | null>(
     null
@@ -374,6 +388,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
       return;
     }
 
+    setSlipError(null);
     setSlipItems((prev) => {
       const existingIdx = prev.findIndex(
         (s) => s.match.eventId === match.eventId
@@ -395,7 +410,18 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
         };
         return next;
       }
-      if (prev.length >= 15) return prev;
+      if (prev.length >= MAX_SLIP_ITEMS) {
+        setSlipError(`Limite de ${MAX_SLIP_ITEMS} jogos por bilhete atingido.`);
+        return prev;
+      }
+      const currentLegsCount = prev.reduce(
+        (sum, item) => sum + (item.kind === 'sgp' ? item.sgpLegs.length : 1),
+        0
+      );
+      if (currentLegsCount + 1 > MAX_SLIP_LEGS) {
+        setSlipError(`Limite máximo de ${MAX_SLIP_LEGS} seleções por bilhete atingido.`);
+        return prev;
+      }
       return [
         ...prev,
         {
@@ -451,26 +477,42 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
       oddsMarginPct,
     });
     setSavedFeedback(false);
+    setSlipError(null);
     setSlipPanelTab('slip');
-    setSlipItems((prev) => {
-      const filtered = prev.filter((s) => s.match.eventId !== match.eventId);
-      return [
-        ...filtered,
-        {
-          kind: 'sgp',
-          id: `sgp:${match.eventId}`,
-          match,
-          sgpLegs: legs,
-          odd: quote.combinedOdd,
-          probabilityPct: quote.jointProbabilityPct,
-          correlationSummary: quote.correlationSummary,
-        },
-      ];
-    });
+    const existingWithoutMatch = slipItems.filter(
+      (s) => s.match.eventId !== match.eventId
+    );
+    if (existingWithoutMatch.length >= MAX_SLIP_ITEMS) {
+      setSlipError(`Limite de ${MAX_SLIP_ITEMS} jogos por bilhete atingido.`);
+      return;
+    }
+    const existingLegsWithoutMatch = existingWithoutMatch.reduce(
+      (sum, item) => sum + (item.kind === 'sgp' ? item.sgpLegs.length : 1),
+      0
+    );
+    if (existingLegsWithoutMatch + legs.length > MAX_SLIP_LEGS) {
+      setSlipError(
+        `Esta combinada ultrapassa o limite de ${MAX_SLIP_LEGS} seleções por bilhete.`
+      );
+      return;
+    }
+    setSlipItems([
+      ...existingWithoutMatch,
+      {
+        kind: 'sgp',
+        id: `sgp:${match.eventId}`,
+        match,
+        sgpLegs: legs,
+        odd: quote.combinedOdd,
+        probabilityPct: quote.jointProbabilityPct,
+        correlationSummary: quote.correlationSummary,
+      },
+    ]);
     setSgpActiveMatchId(null);
   };
 
-  const stakeValue = Math.max(0, Number(stakeInput.replace(',', '.')) || 0);
+  const parsedStakeRaw = parseLocaleDecimal(stakeInput);
+  const stakeValue = Number.isFinite(parsedStakeRaw) ? parsedStakeRaw : 0;
 
   const totalOdd = useMemo(() => {
     if (slipItems.length === 0) return 1;
@@ -505,8 +547,9 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
     return 'multiple';
   }, [slipItems]);
 
-  const handleSaveSlip = () => {
-    if (slipItems.length === 0) return;
+  const handleSaveSlip = (): boolean => {
+    setSlipError(null);
+    if (slipItems.length === 0) return false;
 
     const flattenedSelections: BetSlipSelection[] = slipItems.flatMap((item) =>
       item.kind === 'single'
@@ -528,6 +571,27 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
           }))
     );
 
+    if (flattenedSelections.length === 0 || flattenedSelections.length > MAX_SLIP_LEGS) {
+      setSlipError(`O bilhete deve ter entre 1 e ${MAX_SLIP_LEGS} seleções.`);
+      return false;
+    }
+    if (flattenedSelections.some((s) => !Number.isFinite(s.odd) || s.odd < 1 || s.odd > 10000)) {
+      setSlipError('Há uma odd inválida no bilhete. Remova e adicione a seleção novamente.');
+      return false;
+    }
+    if (!Number.isFinite(parsedStakeRaw) || stakeValue <= 0 || stakeValue > 10000000) {
+      setSlipError('Informe um valor de aposta válido maior que R$ 0,00.');
+      return false;
+    }
+    if (!Number.isFinite(totalOdd) || totalOdd < 1 || totalOdd > 100000) {
+      setSlipError('Odd combinada fora do limite permitido (1,00 a 100.000,00).');
+      return false;
+    }
+    if (!Number.isFinite(potentialReturn) || potentialReturn > 100000000) {
+      setSlipError('Retorno potencial acima do limite máximo permitido.');
+      return false;
+    }
+
     const sgpMatchTitle =
       resolvedSlipType === 'sgp' && slipItems[0]
         ? `Criar Aposta · ${slipItems[0].match.homeShortCode} × ${slipItems[0].match.awayShortCode} (${slipItems[0].match.competition})`
@@ -543,11 +607,13 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
       combinedProbabilityPct,
     });
     if (didSave === false) {
-      return;
+      return false;
     }
     setSlipItems([]);
+    setSlipError(null);
     setSavedFeedback(true);
     window.setTimeout(() => setSavedFeedback(false), 4000);
+    return true;
   };
 
   const handleTriggerCashOut = (slipId: string, amount: number) => {
@@ -941,11 +1007,14 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                   ))}
                 </div>
                 <input
-                  type="number"
-                  min={1}
-                  step={5}
+                  type="text"
+                  inputMode="decimal"
                   value={stakeInput}
-                  onChange={(e) => setStakeInput(e.target.value)}
+                  onChange={(e) => {
+                    setStakeInput(e.target.value);
+                    if (slipError) setSlipError(null);
+                  }}
+                  placeholder="25,00"
                   className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono text-sm font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600 tabular-nums"
                 />
               </div>
@@ -959,12 +1028,21 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                 </span>
               </div>
 
+              {slipError && (
+                <p
+                  role="alert"
+                  className="text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 rounded-xl px-3 py-2"
+                >
+                  {slipError}
+                </p>
+              )}
+
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    handleSaveSlip();
-                    if (isMobileDrawer) setIsMobileSlipOpen(false);
+                    const saved = handleSaveSlip();
+                    if (saved && isMobileDrawer) setIsMobileSlipOpen(false);
                   }}
                   className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                 >
@@ -975,6 +1053,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
                   type="button"
                   onClick={() => {
                     setSlipItems([]);
+                    setSlipError(null);
                     if (isMobileDrawer) setIsMobileSlipOpen(false);
                   }}
                   className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold transition-colors"
@@ -1180,7 +1259,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+              <h2 className="font-display text-[48px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                 Sportsbook · Jogos de hoje
               </h2>
               {liveCount > 0 && (
@@ -1297,7 +1376,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Radio className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              <h3 className="font-display text-[32px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                 Ao Vivo Agora · Odds In-Play
               </h3>
             </div>
@@ -2040,7 +2119,7 @@ export const BettingMenuView: React.FC<BettingMenuViewProps> = ({
             <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2">
                 <Ticket className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                <h3 className="font-display text-[36px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                   Cupom &amp; Cash-Out
                 </h3>
               </div>

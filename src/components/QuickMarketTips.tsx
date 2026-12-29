@@ -611,7 +611,7 @@ export const QuickMarketTips: React.FC<QuickMarketTipsProps> = ({
       {/* Header row */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-slate-100 dark:border-slate-800">
         <div className="min-w-0">
-          <h3 className="font-display text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+          <h3 className="font-display text-[36px] sm:text-[40px] leading-[1.08] font-bold tracking-tight text-slate-900 dark:text-slate-100 break-words">
             Dicas de Mercado
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">

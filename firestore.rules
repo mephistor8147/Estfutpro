@@ -425,6 +425,12 @@ service cloud.firestore {
         );
     }
 
+    function isValidTimeHHMM(val) {
+      return val is string
+        && val.size() <= 5
+        && (val == '' || val.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$'));
+    }
+
     function isValidAppGlobalConfig(data) {
       return data.keys().hasAll([
           'appName',
@@ -454,6 +460,9 @@ service cloud.firestore {
           'defaultSearchWindow',
           'oddsMarginPct',
           'minTipProbabilityPct',
+          'tipsTimeFilterEnabled',
+          'tipsStartTime',
+          'tipsEndTime',
           'updatedByUid',
           'updatedByEmail',
           'createdAt',
@@ -471,6 +480,9 @@ service cloud.firestore {
         && data.defaultSearchWindow is string && data.defaultSearchWindow.size() <= 20 && data.defaultSearchWindow in ['today', '48h', 'week']
         && data.oddsMarginPct is number && data.oddsMarginPct >= 0 && data.oddsMarginPct <= 20
         && data.minTipProbabilityPct is number && data.minTipProbabilityPct >= 50 && data.minTipProbabilityPct <= 90
+        && (!('tipsTimeFilterEnabled' in data) || data.tipsTimeFilterEnabled is bool)
+        && (!('tipsStartTime' in data) || isValidTimeHHMM(data.tipsStartTime))
+        && (!('tipsEndTime' in data) || isValidTimeHHMM(data.tipsEndTime))
         && isValidId(data.updatedByUid)
         && data.updatedByUid == request.auth.uid
         && data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 254
@@ -686,38 +698,31 @@ service cloud.firestore {
         && isActiveOwner(userId);
       allow update: if isValidId(userId)
         && isValidId(multipleId)
-        && isValidMultipleSlipUpdate(incoming(), userId, multipleId)
+        && isActiveOwner(userId)
+        && existing().status in ['pending', 'lost', 'cancelled']
         && incoming().ownerId == existing().ownerId
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && existing().status == 'pending'
-        && incoming().status in ['pending', 'won', 'lost', 'cancelled']
-        && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'status', 'resolvedAt', 'updatedAt'])
-        && isActiveOwner(userId);
-      allow update: if isValidId(userId)
-        && isValidId(multipleId)
         && isValidMultipleSlipUpdate(incoming(), userId, multipleId)
-        && incoming().ownerId == existing().ownerId
-        && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && existing().status == 'pending'
-        && incoming().status == 'cashed_out'
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cashedOutAmount', 'cashedOutAt', 'resolvedAt', 'updatedAt'])
-        && isActiveOwner(userId);
-      allow update: if isValidId(userId)
-        && isValidId(multipleId)
-        && isValidMultipleSlipUpdate(incoming(), userId, multipleId)
-        && incoming().ownerId == existing().ownerId
-        && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && existing().status in ['won', 'lost', 'cancelled']
-        && incoming().status == existing().status
-        && (!('resolvedAt' in existing()) || (('resolvedAt' in incoming()) && incoming().resolvedAt == existing().resolvedAt))
-        && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'resolvedAt', 'updatedAt'])
-        && isActiveOwner(userId);
+        && (
+          (
+            existing().status == 'pending'
+            && incoming().status in ['pending', 'won', 'lost', 'cancelled']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'status', 'resolvedAt', 'updatedAt'])
+          )
+          || (
+            existing().status == 'pending'
+            && incoming().status == 'cashed_out'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cashedOutAmount', 'cashedOutAt', 'resolvedAt', 'updatedAt'])
+          )
+          || (
+            existing().status in ['lost', 'cancelled']
+            && incoming().status == existing().status
+            && (!('resolvedAt' in existing()) || (('resolvedAt' in incoming()) && incoming().resolvedAt == existing().resolvedAt))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'resolvedAt', 'updatedAt'])
+          )
+        );
       allow delete: if isValidId(userId) && isValidId(multipleId) && isActiveOwner(userId);
     }
 
@@ -748,6 +753,9 @@ service cloud.firestore {
           'defaultSearchWindow',
           'oddsMarginPct',
           'minTipProbabilityPct',
+          'tipsTimeFilterEnabled',
+          'tipsStartTime',
+          'tipsEndTime',
           'updatedByUid',
           'updatedByEmail',
           'updatedAt'

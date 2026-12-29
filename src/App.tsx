@@ -64,6 +64,10 @@ import {
   upsertUserProfile,
 } from './lib/firestoreSync.ts';
 import { dispatchAppNotification } from './lib/notifications.ts';
+import {
+  formatKickoffWindowLabel,
+  sanitizeTimeHHMM,
+} from './lib/kickoffTimeFilter.ts';
 import { calculatePoissonModel } from './lib/poisson.ts';
 import { CompetitionFlag } from './components/CompetitionFlag.tsx';
 import { TeamCrest } from './components/TeamCrest.tsx';
@@ -1262,6 +1266,13 @@ export default function App() {
       setMultipleAiError(null);
       setIsLoadingMultiple(true);
       setMultipleError(null);
+      const timeWindowEnabled = Boolean(globalConfig.tipsTimeFilterEnabled);
+      const startTime = timeWindowEnabled
+        ? sanitizeTimeHHMM(globalConfig.tipsStartTime)
+        : '';
+      const endTime = timeWindowEnabled
+        ? sanitizeTimeHHMM(globalConfig.tipsEndTime)
+        : '';
       try {
         const res = await fetch('/api/serie-a-multiple', {
           method: 'POST',
@@ -1272,6 +1283,8 @@ export default function App() {
             dayFilter,
             onlyToday: dayFilter === 'today',
             forceRefresh,
+            ...(startTime ? { startTime } : {}),
+            ...(endTime ? { endTime } : {}),
           }),
         });
         const json = await res.json();
@@ -1290,7 +1303,11 @@ export default function App() {
         setIsLoadingMultiple(false);
       }
     },
-    []
+    [
+      globalConfig.tipsTimeFilterEnabled,
+      globalConfig.tipsStartTime,
+      globalConfig.tipsEndTime,
+    ]
   );
 
   const handleToggleAiTips = useCallback(() => {
@@ -1852,21 +1869,37 @@ export default function App() {
   const handleSaveCustomFixtureSlip = (payload: SaveCustomFixtureSlipPayload) => {
     const user = requireVerifiedUserForHistory();
     if (!user) return;
-    if (!payload.signature || savedSuperTipSignatures.has(payload.signature)) return;
-    const allTodayOrLive =
-      payload.legs.length > 0 &&
-      payload.legs.every((leg) => {
-        const label = (leg.dateLabel || '').toLowerCase();
-        return label.includes('hoje') || label.startsWith('ao vivo');
-      });
+    const normalizedSignature = (payload.signature || '').slice(0, 500);
+    if (!normalizedSignature || savedSuperTipSignatures.has(normalizedSignature)) {
+      return;
+    }
+    const validLegs = payload.legs.slice(0, 20);
+    if (validLegs.length === 0 || payload.legs.length > 20) return;
+    if (
+      !Number.isFinite(payload.totalOdd) ||
+      payload.totalOdd < 1 ||
+      payload.totalOdd > 100000 ||
+      !Number.isFinite(payload.stake) ||
+      payload.stake < 0 ||
+      payload.stake > 10000000 ||
+      !Number.isFinite(payload.potentialReturn) ||
+      payload.potentialReturn < 0 ||
+      payload.potentialReturn > 100000000
+    ) {
+      return;
+    }
+    const allTodayOrLive = validLegs.every((leg) => {
+      const label = (leg.dateLabel || '').toLowerCase();
+      return label.includes('hoje') || label.startsWith('ao vivo');
+    });
     const item: MultipleHistoryItem = {
       id: sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
-      tipSignature: payload.signature,
+      tipSignature: normalizedSignature,
       createdAt: new Date().toISOString(),
       competition: payload.title,
       leagueSlug: payload.leagueSlug || 'world',
       dayFilter: allTodayOrLive ? 'today' : 'all',
-      legs: payload.legs.slice(0, 20),
+      legs: validLegs,
       combinedProbabilityPct: payload.combinedProbabilityPct,
       totalOdd: payload.totalOdd,
       stake: payload.stake,
@@ -2038,7 +2071,7 @@ export default function App() {
       const queries: Array<LiveScoreQueryItem & { priority: number }> = [];
 
       for (const item of multipleHistoryRef.current) {
-        if (item.status === 'cashed_out') continue;
+        if (item.status === 'cashed_out' || item.status === 'won') continue;
         const hasOpenLeg = item.legs.some(
           (l) =>
             l.status === 'pending' ||
@@ -2202,7 +2235,6 @@ export default function App() {
               leagueSlug: match.leagueSlug || leg.leagueSlug,
             };
 
-            changed = true;
             const nextActual = isCancelledMatch
               ? undefined
               : match.completed && hasNumericScore
@@ -2222,17 +2254,50 @@ export default function App() {
                   ? match.marketStatus
                   : leg.status;
 
+            const nextEventId = match.eventId || leg.eventId;
+            const nextLeagueSlug = match.leagueSlug || leg.leagueSlug;
+            const prevLs = leg.liveScore;
+            const lsChanged =
+              !prevLs ||
+              prevLs.homeGoals !== nextLiveScore.homeGoals ||
+              prevLs.awayGoals !== nextLiveScore.awayGoals ||
+              prevLs.state !== nextLiveScore.state ||
+              (prevLs.clock ?? '') !== (nextLiveScore.clock ?? '') ||
+              prevLs.statusDetail !== nextLiveScore.statusDetail ||
+              (prevLs.eventId ?? '') !== (nextLiveScore.eventId ?? '') ||
+              (prevLs.leagueSlug ?? '') !== (nextLiveScore.leagueSlug ?? '');
+            const prevActual = leg.actualScore;
+            const actualChanged =
+              Boolean(prevActual) !== Boolean(nextActual) ||
+              (prevActual &&
+                nextActual &&
+                (prevActual.homeGoals !== nextActual.homeGoals ||
+                  prevActual.awayGoals !== nextActual.awayGoals ||
+                  (prevActual.statusDetail ?? '') !==
+                    (nextActual.statusDetail ?? '')));
+            const legChanged =
+              lsChanged ||
+              actualChanged ||
+              nextLegStatus !== leg.status ||
+              (nextEventId ?? '') !== (leg.eventId ?? '') ||
+              (nextLeagueSlug ?? '') !== (leg.leagueSlug ?? '');
+
+            if (!legChanged) {
+              return leg;
+            }
+            changed = true;
+
             return {
               ...leg,
-              eventId: match.eventId || leg.eventId,
-              leagueSlug: match.leagueSlug || leg.leagueSlug,
+              eventId: nextEventId,
+              leagueSlug: nextLeagueSlug,
               liveScore: nextLiveScore,
               actualScore: nextActual,
               status: nextLegStatus,
             };
           });
 
-          if (!changed || item.status === 'cashed_out') return item;
+          if (!changed || item.status === 'cashed_out' || item.status === 'won') return item;
           const nextStatus =
             item.status === 'pending' ? deriveTipStatus(nextLegs) : item.status;
           if (
@@ -2520,10 +2585,25 @@ export default function App() {
     }): boolean => {
       const user = requireVerifiedUserForHistory();
       if (!user) return false;
-      if (payload.selections.length === 0) return false;
+      if (payload.selections.length === 0 || payload.selections.length > 20) {
+        return false;
+      }
+      if (
+        !Number.isFinite(payload.totalOdd) ||
+        payload.totalOdd < 1 ||
+        payload.totalOdd > 100000 ||
+        !Number.isFinite(payload.stake) ||
+        payload.stake < 0 ||
+        payload.stake > 10000000 ||
+        !Number.isFinite(payload.potentialReturn) ||
+        payload.potentialReturn < 0 ||
+        payload.potentialReturn > 100000000
+      ) {
+        return false;
+      }
       const sig = `bets:${payload.betType}:${payload.selections
         .map((s) => `${s.match.eventId}:${s.marketKey}`)
-        .join('|')}:${Date.now()}`;
+        .join('|')}:${Date.now()}`.slice(0, 500);
       const compTitle =
         payload.sgpMatchTitle ||
         (payload.betType === 'single'
@@ -2569,8 +2649,10 @@ export default function App() {
           odd: s.odd,
           status: 'pending',
           ...(s.match.state === 'in' &&
-          s.match.homeScore !== undefined &&
-          s.match.awayScore !== undefined
+          typeof s.match.homeScore === 'number' &&
+          Number.isFinite(s.match.homeScore) &&
+          typeof s.match.awayScore === 'number' &&
+          Number.isFinite(s.match.awayScore)
             ? {
                 liveScore: {
                   homeGoals: s.match.homeScore,
@@ -2663,6 +2745,8 @@ export default function App() {
   );
 
   const showHistoryMenu = Boolean(authUser && authUser.emailVerified);
+  const isBettingMenuEnabled = Boolean(globalConfig.bettingMenuEnabled);
+  const showHistoryFloating = showHistoryMenu && isBettingMenuEnabled;
   const showProfileMenu = Boolean(authUser && !isAdmin);
   const showAdminMenu = !authUser || isAdmin;
 
@@ -2673,15 +2757,15 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
     { id: 'analyzer', label: 'Dashboard', icon: Compass },
-    ...(globalConfig.bettingMenuEnabled || isAdmin
+    ...(showHistoryMenu
+      ? [{ id: 'history' as AppTab, label: 'Histórico', icon: BookmarkCheck }]
+      : []),
+    ...(isBettingMenuEnabled || isAdmin
       ? [{ id: 'betting' as AppTab, label: 'Apostas', icon: Ticket }]
       : []),
     { id: 'tips', label: 'Dicas quentes', mobileLabel: 'Dicas', icon: Flame },
     { id: 'fixtures', label: 'Jogos', icon: CalendarDays },
     { id: 'modules', label: 'Modelos', icon: Layers },
-    ...(showHistoryMenu
-      ? [{ id: 'history' as AppTab, label: 'Histórico', icon: BookmarkCheck }]
-      : []),
     { id: 'settings', label: 'Ajustes', icon: SlidersHorizontal },
     ...(showProfileMenu
       ? [{ id: 'profile' as AppTab, label: 'Perfil', icon: UserIcon }]
@@ -2691,11 +2775,14 @@ export default function App() {
       : []),
   ];
 
-  const barNavItems = navItems.filter((i) => i.id !== 'history');
+  const barNavItems = showHistoryFloating
+    ? navItems.filter((i) => i.id !== 'history')
+    : navItems;
 
   const mobilePrimaryTabIds: AppTab[] = [
     'analyzer',
-    ...(globalConfig.bettingMenuEnabled || isAdmin ? (['betting'] as AppTab[]) : []),
+    ...(showHistoryMenu && !showHistoryFloating ? (['history'] as AppTab[]) : []),
+    ...(isBettingMenuEnabled || isAdmin ? (['betting'] as AppTab[]) : []),
     'tips',
     'fixtures',
     'modules',
@@ -2752,10 +2839,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Compact Sticky Header (Logo +50% / Borderless Icon-Only Controls) */}
-      <header className="sticky top-0 z-30 bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-2.5 sm:px-4 lg:px-6 xl:px-8 h-16 sm:h-[68px] lg:h-[72px] flex items-center justify-between gap-1.5 sm:gap-2.5 lg:gap-3">
-          {/* Left Zone: Brand + Real Online Users Count */}
+      {/* Sticky Header (Black 60% -> Green 40% Gradient / Logo +100% / Borderless Icon-Only Controls) */}
+      <header className="sticky top-0 z-30 bg-gradient-to-r from-black from-60% to-emerald-700 border-b border-emerald-950/70 text-white">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-4 lg:px-6 xl:px-8 min-h-[96px] sm:min-h-[112px] lg:min-h-[124px] py-1.5 flex items-center justify-between gap-1.5 sm:gap-2.5 lg:gap-3">
+          {/* Left Zone: Brand */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
             <a
               href="#top"
@@ -2764,7 +2851,7 @@ export default function App() {
                 selectTab('analyzer');
               }}
               aria-label={globalConfig.appName || 'CampoStats'}
-              className="font-display text-xl sm:text-2xl lg:text-[26px] font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 truncate max-w-[220px] sm:max-w-[276px] py-1 rounded-lg active:opacity-80 transition-opacity inline-flex items-center"
+              className="font-display text-xl sm:text-2xl lg:text-[26px] font-bold tracking-tight text-white whitespace-nowrap shrink-0 truncate max-w-[calc(100vw-130px)] sm:max-w-[440px] lg:max-w-[552px] py-0.5 rounded-lg active:opacity-80 transition-opacity inline-flex items-center"
             >
               {globalConfig.appLogoUrl && !appLogoLoadError ? (
                 <img
@@ -2772,32 +2859,18 @@ export default function App() {
                   alt={globalConfig.appName || 'CampoStats'}
                   referrerPolicy="no-referrer"
                   onError={() => setAppLogoLoadError(true)}
-                  className="h-[44px] sm:h-[52px] lg:h-[56px] w-auto max-w-[210px] sm:max-w-[268px] object-contain"
+                  className="h-[88px] sm:h-[104px] lg:h-[112px] w-auto max-w-[calc(100vw-140px)] sm:max-w-[420px] lg:max-w-[536px] object-contain"
                 />
               ) : (
                 globalConfig.appName || 'CampoStats'
               )}
             </a>
-
-            {authUser && onlineUsersCount !== null && (
-              <div
-                role="status"
-                aria-live="polite"
-                aria-label={`${onlineUsersCount} ${onlineUsersCount === 1 ? 'usuário online' : 'usuários online'} agora`}
-                title={`${onlineUsersCount} ${onlineUsersCount === 1 ? 'usuário online' : 'usuários online'} agora`}
-                className="inline-flex items-center gap-1 min-h-[26px] px-1.5 sm:px-2 py-0.5 rounded-lg bg-emerald-50/90 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0"
-              >
-                <Users className="w-3.5 h-3.5 shrink-0" />
-                <span>{onlineUsersCount}</span>
-                <span className="hidden sm:inline lg:hidden xl:inline">online</span>
-              </div>
-            )}
           </div>
 
           {/* Desktop Navigation (Responsive 1024px+ with highlighted Dicas menu) */}
           <nav
             aria-label="Navegação principal"
-            className="hidden lg:flex items-center gap-1 xl:gap-1.5 text-xs xl:text-[13px] font-medium text-slate-600 dark:text-slate-300 min-w-0 overflow-x-auto no-scrollbar py-1"
+            className="hidden lg:flex items-center gap-1 xl:gap-1.5 text-xs xl:text-[13px] font-medium text-zinc-300 min-w-0 overflow-x-auto no-scrollbar py-1"
           >
             {barNavItems.map((item) => {
               const Icon = item.icon;
@@ -2813,15 +2886,15 @@ export default function App() {
                     aria-current={active ? 'page' : undefined}
                     className={`min-h-[40px] px-2.5 xl:px-3.5 py-1.5 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 font-bold tracking-tight transition-all active:scale-[0.97] ${
                       active
-                        ? 'bg-amber-500 dark:bg-amber-400 text-slate-950 shadow-sm'
-                        : 'bg-amber-100/80 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 hover:bg-amber-200/80 dark:hover:bg-amber-900/70'
+                        ? 'bg-amber-400 text-slate-950 shadow-sm'
+                        : 'bg-amber-950/75 text-amber-200 hover:bg-amber-900/80'
                     }`}
                   >
                     <Icon
                       className={`w-3.5 h-3.5 shrink-0 ${
                         active
                           ? 'text-slate-950 stroke-[2.4]'
-                          : 'text-orange-600 dark:text-amber-400 stroke-[2.25]'
+                          : 'text-amber-400 stroke-[2.25]'
                       }`}
                     />
                     <span className="xl:hidden">{item.mobileLabel ?? item.label}</span>
@@ -2838,8 +2911,8 @@ export default function App() {
                   aria-current={active ? 'page' : undefined}
                   className={`min-h-[40px] px-2 xl:px-2.5 py-1.5 rounded-xl transition-all whitespace-nowrap shrink-0 active:scale-[0.97] ${
                     active
-                      ? 'bg-emerald-50/90 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200 font-semibold'
-                      : 'hover:bg-slate-100/90 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-emerald-950/80 text-emerald-300 font-semibold'
+                      : 'text-zinc-300 hover:bg-zinc-900 hover:text-white'
                   }`}
                 >
                   {item.label}
@@ -2852,6 +2925,19 @@ export default function App() {
           <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
             {authUser ? (
               <>
+                {onlineUsersCount !== null && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-label={`${onlineUsersCount} ${onlineUsersCount === 1 ? 'usuário online' : 'usuários online'} agora`}
+                    title={`${onlineUsersCount} ${onlineUsersCount === 1 ? 'usuário online' : 'usuários online'} agora`}
+                    className="inline-flex items-center gap-1 min-h-[26px] px-1.5 sm:px-2 py-0.5 rounded-lg bg-black/45 text-emerald-100 text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0"
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span>{onlineUsersCount}</span>
+                    <span className="hidden sm:inline lg:hidden xl:inline">online</span>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => selectTab(isAdmin ? 'admin' : 'profile')}
@@ -2867,8 +2953,8 @@ export default function App() {
                   }
                   className={`min-h-[40px] min-w-[40px] p-2 rounded-xl inline-flex items-center justify-center transition-colors active:scale-[0.95] shrink-0 ${
                     activeTab === 'profile' || (isAdmin && activeTab === 'admin')
-                      ? 'bg-emerald-100/80 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? 'bg-black/45 text-emerald-200'
+                      : 'text-white hover:bg-white/15'
                   }`}
                 >
                   {authUser.photoURL ? (
@@ -2888,7 +2974,7 @@ export default function App() {
                   disabled={isSigningOut}
                   aria-label="Sair da conta"
                   title="Sair da conta"
-                  className="hidden sm:inline-flex min-h-[40px] min-w-[40px] p-2 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-600 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-300 items-center justify-center transition-colors active:scale-[0.95] shrink-0 disabled:opacity-60"
+                  className="hidden sm:inline-flex min-h-[40px] min-w-[40px] p-2 rounded-xl hover:bg-rose-950/70 text-zinc-300 hover:text-rose-300 items-center justify-center transition-colors active:scale-[0.95] shrink-0 disabled:opacity-60"
                 >
                   <LogOut className="w-5 h-5 shrink-0" />
                 </button>
@@ -2900,7 +2986,7 @@ export default function App() {
                 disabled={isSigningIn}
                 aria-label={isSigningIn ? 'Entrando...' : 'Entrar com Google'}
                 title={isSigningIn ? 'Entrando...' : 'Entrar com Google'}
-                className="min-h-[40px] min-w-[40px] p-2 rounded-xl text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 inline-flex items-center justify-center transition-colors active:scale-[0.95] shrink-0 disabled:opacity-60"
+                className="min-h-[40px] min-w-[40px] p-2 rounded-xl text-white hover:bg-white/15 inline-flex items-center justify-center transition-colors active:scale-[0.95] shrink-0 disabled:opacity-60"
               >
                 <LogIn className="w-5 h-5 shrink-0" />
               </button>
@@ -2911,12 +2997,12 @@ export default function App() {
               onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
               aria-label={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
               title={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
-              className="min-h-[40px] min-w-[40px] p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center transition-colors active:scale-[0.95] shrink-0"
+              className="min-h-[40px] min-w-[40px] p-2 rounded-xl hover:bg-white/15 text-white inline-flex items-center justify-center transition-colors active:scale-[0.95] shrink-0"
             >
               {theme === 'dark' ? (
-                <Sun className="w-5 h-5 text-amber-400 shrink-0" />
+                <Sun className="w-5 h-5 text-amber-300 shrink-0" />
               ) : (
-                <Moon className="w-5 h-5 text-slate-600 dark:text-slate-300 shrink-0" />
+                <Moon className="w-5 h-5 text-white shrink-0" />
               )}
             </button>
 
@@ -2928,8 +3014,8 @@ export default function App() {
               title="Mais opções"
               className={`md:hidden min-h-[40px] min-w-[40px] p-2 rounded-xl inline-flex items-center justify-center transition-colors active:scale-[0.95] shrink-0 ${
                 isSecondaryActive || isMobileMoreOpen
-                  ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'bg-black/45 text-emerald-200'
+                  : 'text-white hover:bg-white/15'
               }`}
             >
               <Menu className="w-5 h-5 shrink-0" />
@@ -2955,17 +3041,17 @@ export default function App() {
       )}
 
       {/* Main Content Area */}
-      <main id="top" className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6">
+      <main id="top" className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-6">
         {globalConfig.bannerLogoEnabled &&
           globalConfig.bannerLogoUrl &&
           !bannerLogoLoadError && (
-            <div className="mb-4 px-3 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 flex items-center justify-center overflow-hidden">
+            <div className="mb-4 px-3 py-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 flex items-center justify-center overflow-hidden">
               <img
                 src={globalConfig.bannerLogoUrl}
                 alt={globalConfig.appName || 'Logotipo'}
                 referrerPolicy="no-referrer"
                 onError={() => setBannerLogoLoadError(true)}
-                className="max-h-[84px] sm:max-h-24 w-auto max-w-full object-contain"
+                className="max-h-[112px] sm:max-h-32 w-auto max-w-full object-contain"
               />
             </div>
           )}
@@ -3055,6 +3141,14 @@ export default function App() {
               selectedLeague={selectedMultipleLeague}
               selectedCount={selectedMultipleCount}
               dayFilter={multipleDayFilter}
+              kickoffWindowLabel={
+                globalConfig.tipsTimeFilterEnabled
+                  ? formatKickoffWindowLabel(
+                      globalConfig.tipsStartTime,
+                      globalConfig.tipsEndTime
+                    ) || undefined
+                  : undefined
+              }
               isLoading={isLoadingMultiple}
               error={multipleError}
               isSavedInHistory={isMultipleSavedInHistory}
@@ -3126,7 +3220,7 @@ export default function App() {
             <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div>
-                  <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+                  <h2 className="font-display text-[48px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                     Confrontos sugeridos
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -3394,7 +3488,7 @@ export default function App() {
               <div className="lg:col-span-5">
                 <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 shadow-xs">
                   <div className="mb-4">
-                    <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight text-balance">
+                    <h1 className="font-display text-[48px] sm:text-[60px] font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-[1.08] text-balance break-words">
                       Analisador estatístico de futebol
                     </h1>
                     <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
@@ -3528,7 +3622,7 @@ export default function App() {
                 {isAnalyzing ? (
                   <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-8 text-center space-y-3">
                     <Loader2 className="w-8 h-8 animate-spin text-emerald-700 dark:text-emerald-400 mx-auto" />
-                    <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+                    <h2 className="font-display text-[40px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                       Consultando fontes esportivas ao vivo
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
@@ -3563,7 +3657,7 @@ export default function App() {
                     <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center mx-auto">
                       <BarChart2 className="w-6 h-6" />
                     </div>
-                    <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+                    <h2 className="font-display text-[48px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                       Pronto para analisar qualquer confronto
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
@@ -3755,7 +3849,7 @@ export default function App() {
         >
           <div className="w-full bg-white dark:bg-slate-900 rounded-b-3xl border-b border-slate-200 dark:border-slate-800 shadow-2xl px-4 pt-3 pb-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+              <h3 className="font-display text-[36px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                 Mais recursos e ajustes
               </h3>
               <button
@@ -3864,8 +3958,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating Histórico Button (above footer nav on mobile/tablet, bottom-right on desktop) */}
-      {showHistoryMenu && (
+      {/* Floating Histórico Button (only when Apostas menu is enabled; otherwise fixed beside Dicas) */}
+      {showHistoryFloating && (
         <button
           type="button"
           onClick={() => selectTab('history')}

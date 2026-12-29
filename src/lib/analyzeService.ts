@@ -60,6 +60,12 @@ import {
   mergeFlashscoreIntoDailyMatches,
   mergeUniqueFixtures,
 } from './flashscoreProvider.js';
+import { buildMultipleTipViaPrimatips } from './primatipsProvider.js';
+import {
+  hasActiveKickoffTimeWindow,
+  sanitizeTimeHHMM,
+  type KickoffTimeWindow,
+} from './kickoffTimeFilter.js';
 
 const FIXTURES_TTL_MS = 30 * 60 * 1000;
 const ANALYSIS_TTL_MS = 15 * 60 * 1000;
@@ -933,7 +939,8 @@ export async function getSerieAMultipleService(
   forceRefresh = false,
   leagueInput = 'today',
   countInput = 3,
-  dayFilterInput: MultipleDayFilter | boolean = 'all'
+  dayFilterInput: MultipleDayFilter | boolean = 'all',
+  kickoffWindowInput?: KickoffTimeWindow
 ): Promise<SerieAMultipleTip> {
   const normalized = String(leagueInput || 'today').trim().toLowerCase();
   const leagueKey = MULTIPLE_COMPETITION_SET.has(normalized) ? normalized : 'today';
@@ -954,22 +961,61 @@ export async function getSerieAMultipleService(
             ? dayFilterInput
             : 'all';
 
-  const cacheKey = `${leagueKey}::${legCount}::${effectiveDayFilter}`;
+  const normalizedWindow: KickoffTimeWindow | undefined = (() => {
+    const startTime = sanitizeTimeHHMM(kickoffWindowInput?.startTime);
+    const endTime = sanitizeTimeHHMM(kickoffWindowInput?.endTime);
+    if (!startTime && !endTime) return undefined;
+    return {
+      ...(startTime ? { startTime } : {}),
+      ...(endTime ? { endTime } : {}),
+    };
+  })();
+
+  const windowCacheTag = normalizedWindow
+    ? `${normalizedWindow.startTime || ''}-${normalizedWindow.endTime || ''}`
+    : 'any';
+  const cacheKey = `${leagueKey}::${legCount}::${effectiveDayFilter}::${windowCacheTag}`;
 
   const cached = multipleCache.get(cacheKey);
   if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
     return cached.tip;
   }
 
-  let tip = await buildMultipleTipViaEspn(leagueKey, legCount, effectiveDayFilter);
-  let usedFlashscoreFallback = false;
+  let tip = await buildMultipleTipViaEspn(
+    leagueKey,
+    legCount,
+    effectiveDayFilter,
+    normalizedWindow
+  );
+  let usedFallback = false;
 
   if (!tip || tip.legs.length === 0) {
-    tip = await buildMultipleTipViaFlashscore(leagueKey, legCount, effectiveDayFilter);
-    usedFlashscoreFallback = Boolean(tip && tip.legs.length > 0);
+    tip = await buildMultipleTipViaFlashscore(
+      leagueKey,
+      legCount,
+      effectiveDayFilter,
+      normalizedWindow
+    );
+    usedFallback = Boolean(tip && tip.legs.length > 0);
+  }
+
+  if (!tip || tip.legs.length === 0 || tip.legs.length < legCount) {
+    const ptTip = await buildMultipleTipViaPrimatips(
+      leagueKey,
+      legCount,
+      effectiveDayFilter,
+      normalizedWindow
+    );
+    if (ptTip && ptTip.legs.length > (tip?.legs.length ?? 0)) {
+      tip = ptTip;
+      usedFallback = true;
+    }
   }
 
   if (!tip || tip.legs.length === 0) {
+    if (hasActiveKickoffTimeWindow(normalizedWindow)) {
+      throw new Error('NO_TIME_WINDOW_MULTIPLE_MATCHES');
+    }
     if (effectiveDayFilter === 'tomorrow') {
       throw new Error('NO_TOMORROW_MULTIPLE_MATCHES');
     }
@@ -982,7 +1028,7 @@ export async function getSerieAMultipleService(
 
   multipleCache.set(cacheKey, {
     tip,
-    expiresAt: Date.now() + (usedFlashscoreFallback ? FALLBACK_MULTIPLE_TTL_MS : MULTIPLE_TTL_MS),
+    expiresAt: Date.now() + (usedFallback ? FALLBACK_MULTIPLE_TTL_MS : MULTIPLE_TTL_MS),
   });
 
   return tip;

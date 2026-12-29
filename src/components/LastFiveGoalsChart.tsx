@@ -140,7 +140,7 @@ export const LastFiveGoalsChart: React.FC<LastFiveGoalsChartProps> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <BarChart3 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            <h3 className="text-[32px] leading-[1.12] font-semibold text-slate-900 dark:text-slate-100 break-words">
               Média de gols marcados e sofridos (Últimos 5 jogos)
             </h3>
           </div>

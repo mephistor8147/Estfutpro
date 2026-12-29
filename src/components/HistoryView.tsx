@@ -5,6 +5,7 @@ import {
   BarChart3,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Cloud,
   Copy,
@@ -875,7 +876,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             <Lock className="w-6 h-6" />
           </div>
           <div className="space-y-1.5">
-            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+            <h2 className="font-display text-[40px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
               Histórico exclusivo por usuário
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -989,7 +990,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
               <div className="min-w-0">
-                <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
+                <h2 className="font-display text-[40px] sm:text-[48px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                   Histórico de acertos e perdas
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
@@ -1126,30 +1127,49 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             )}
 
             {multipleHistory.length > 0 && (
-              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
-                {(
-                  [
-                    { id: 'all', label: `Todas (${multipleHistory.length})` },
-                    { id: 'won', label: `Acertos (${multipleWonCount})` },
-                    { id: 'lost', label: `Perdas (${multipleLostCount})` },
-                    { id: 'cashed_out', label: `Cash-Out (${multipleCashedOutCount})` },
-                    { id: 'cancelled', label: `Canceladas (${multipleCancelledCount})` },
-                    { id: 'pending', label: `Pendentes (${multiplePendingCount})` },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setMultipleFilter(tab.id)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
-                      multipleFilter === tab.id
-                        ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
+              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="history-status-filter"
+                  className="text-xs font-semibold text-slate-600 dark:text-slate-300"
+                >
+                  Filtrar status
+                </label>
+                <div className="relative min-w-[180px] flex-1 sm:flex-initial">
+                  <select
+                    id="history-status-filter"
+                    aria-label="Filtrar bilhetes do histórico por status"
+                    value={multipleFilter}
+                    onChange={(e) =>
+                      setMultipleFilter(
+                        e.target.value as
+                          | 'all'
+                          | 'won'
+                          | 'lost'
+                          | 'cashed_out'
+                          | 'cancelled'
+                          | 'pending'
+                      )
+                    }
+                    className="w-full min-h-[42px] pl-3 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500 transition-colors tabular-nums"
                   >
-                    {tab.label}
-                  </button>
-                ))}
+                    <option value="all">Todas ({multipleHistory.length})</option>
+                    <option value="won">Acertos ({multipleWonCount})</option>
+                    <option value="lost">Perdas ({multipleLostCount})</option>
+                    <option value="cashed_out">
+                      Cash-Out ({multipleCashedOutCount})
+                    </option>
+                    <option value="cancelled">
+                      Canceladas ({multipleCancelledCount})
+                    </option>
+                    <option value="pending">
+                      Pendentes ({multiplePendingCount})
+                    </option>
+                  </select>
+                  <ChevronDown
+                    className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                </div>
               </div>
             )}
           </section>
@@ -2327,7 +2347,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
               <div className="min-w-0">
-                <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+                <h2 className="font-display text-[40px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                   Histórico e calibração do modelo
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
