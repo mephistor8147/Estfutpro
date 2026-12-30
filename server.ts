@@ -49,8 +49,11 @@ async function startServer() {
 
   app.post('/api/fixtures', async (req, res) => {
     try {
+      const rawLeagueSlug =
+        typeof req.body?.leagueSlug === 'string' ? req.body.leagueSlug.trim() : '';
       const result = await getFixturesService({
         scope: (req.body?.scope as ChampionshipScope) || 'brasil',
+        leagueSlug: rawLeagueSlug && rawLeagueSlug !== 'all' ? rawLeagueSlug : undefined,
         forceRefresh: Boolean(req.body?.forceRefresh),
         searchPreferences: req.body?.searchPreferences as Partial<SearchPreferences> | undefined,
       });

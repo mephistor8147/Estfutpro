@@ -628,16 +628,22 @@ export function resolveApiError(error: any, fallbackMessage: string): { status: 
 
 export async function getFixturesService(params: {
   scope?: ChampionshipScope;
+  leagueSlug?: string;
   forceRefresh?: boolean;
   searchPreferences?: Partial<SearchPreferences>;
 }): Promise<{ fixtures: SuggestedFixture[]; updatedAt: string; cached?: boolean }> {
   const scope = params.scope || 'brasil';
+  const rawLeague = (params.leagueSlug || '').trim();
+  const specificLeagueSlug =
+    rawLeague && rawLeague !== 'all' && rawLeague !== 'today' && rawLeague !== 'tomorrow' && rawLeague !== 'world'
+      ? rawLeague
+      : undefined;
   const forceRefresh = Boolean(params.forceRefresh);
   const prefs = params.searchPreferences;
   const favKey = Array.isArray(prefs?.favoriteLeagues)
     ? prefs.favoriteLeagues.slice(0, 12).join(',')
     : '';
-  const cacheKey = `${scope}:${prefs?.window || 'week'}:${prefs?.includeLiveMatches !== false ? '1' : '0'}:${prefs?.sortBy || 'time'}:${favKey}`;
+  const cacheKey = `${specificLeagueSlug ? `league:${specificLeagueSlug}` : scope}:${prefs?.window || 'week'}:${prefs?.includeLiveMatches !== false ? '1' : '0'}:${prefs?.sortBy || 'time'}:${favKey}`;
   const cached = fixturesCache.get(cacheKey);
 
   if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
@@ -649,12 +655,19 @@ export async function getFixturesService(params: {
   }
 
   const [espnResult, fsResult] = await Promise.allSettled([
-    fetchEspnLiveFixtures(scope, prefs),
-    fetchFlashscoreFixturesForScope(scope, prefs, forceRefresh),
+    fetchEspnLiveFixtures(scope, prefs, specificLeagueSlug),
+    fetchFlashscoreFixturesForScope(
+      specificLeagueSlug ? 'todos' : scope,
+      prefs,
+      forceRefresh
+    ),
   ]);
 
   const espnFixtures = espnResult.status === 'fulfilled' ? espnResult.value : [];
-  const flashscoreFixtures = fsResult.status === 'fulfilled' ? fsResult.value : [];
+  const rawFlashscoreFixtures = fsResult.status === 'fulfilled' ? fsResult.value : [];
+  const flashscoreFixtures = specificLeagueSlug
+    ? rawFlashscoreFixtures.filter((fx) => fx.leagueSlug === specificLeagueSlug)
+    : rawFlashscoreFixtures;
   const { fixtures: mergedFixtures } = mergeUniqueFixtures(
     espnFixtures,
     flashscoreFixtures,
@@ -669,6 +682,10 @@ export async function getFixturesService(params: {
       expiresAt: Date.now() + FIXTURES_TTL_MS,
     });
     return { fixtures: mergedFixtures, updatedAt };
+  }
+
+  if (specificLeagueSlug) {
+    return { fixtures: [], updatedAt: new Date().toISOString() };
   }
 
   if (!resolveGeminiApiKey()) {

@@ -69,6 +69,7 @@ import {
   sanitizeTimeHHMM,
 } from './lib/kickoffTimeFilter.ts';
 import { calculatePoissonModel } from './lib/poisson.ts';
+import { MULTIPLE_COMPETITIONS } from './lib/competitions.ts';
 import { CompetitionFlag } from './components/CompetitionFlag.tsx';
 import { TeamCrest } from './components/TeamCrest.tsx';
 import { ProbabilityHero } from './components/ProbabilityHero.tsx';
@@ -881,7 +882,9 @@ export default function App() {
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
 
   const [fixtures, setFixtures] = useState<SuggestedFixture[]>([]);
-  const [selectedFixtureKeys, setSelectedFixtureKeys] = useState<string[]>([]);
+  const [selectedFixtures, setSelectedFixtures] = useState<SuggestedFixture[]>([]);
+  const [fixtureLeagueFilter, setFixtureLeagueFilter] = useState<string>('all');
+  const [fixtureSearchQuery, setFixtureSearchQuery] = useState<string>('');
   const [isFixtureTipModalOpen, setIsFixtureTipModalOpen] = useState(false);
   const [fixtureTipModalMode, setFixtureTipModalMode] =
     useState<FixtureTipBuilderMode>('multiple');
@@ -1033,7 +1036,8 @@ export default function App() {
     async (
       scope: AppSettings['championshipScope'],
       forceRefresh = false,
-      searchPrefs = settingsRef.current.searchPreferences
+      searchPrefs = settingsRef.current.searchPreferences,
+      leagueSlug = 'all'
     ) => {
       setIsLoadingFixtures(true);
       setFixturesError(null);
@@ -1043,6 +1047,7 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             scope,
+            leagueSlug: leagueSlug !== 'all' ? leagueSlug : undefined,
             forceRefresh,
             searchPreferences: searchPrefs,
           }),
@@ -1063,16 +1068,29 @@ export default function App() {
 
   useEffect(() => {
     if (activeTab === 'fixtures') {
+      const effectiveScope: AppSettings['championshipScope'] =
+        fixtureLeagueFilter === 'scope:brasil'
+          ? 'brasil'
+          : fixtureLeagueFilter === 'scope:principais'
+            ? 'principais'
+            : fixtureLeagueFilter === 'scope:todos'
+              ? 'todos'
+              : settings.championshipScope;
+      const specificLeague = fixtureLeagueFilter.startsWith('scope:')
+        ? 'all'
+        : fixtureLeagueFilter;
       fetchFixtures(
-        settings.championshipScope,
+        effectiveScope,
         false,
-        settings.searchPreferences
+        settings.searchPreferences,
+        specificLeague
       );
     }
   }, [
     activeTab,
     settings.championshipScope,
     settings.searchPreferences,
+    fixtureLeagueFilter,
     fetchFixtures,
   ]);
 
@@ -1888,24 +1906,69 @@ export default function App() {
     return `${fx.leagueSlug || 'world'}::${fx.homeTeam.toLowerCase()}::${fx.awayTeam.toLowerCase()}`;
   }, []);
 
-  const selectedFixtures = useMemo(() => {
-    if (selectedFixtureKeys.length === 0) return [];
-    const keySet = new Set(selectedFixtureKeys);
-    return fixtures.filter((fx) => keySet.has(getFixtureKey(fx)));
-  }, [fixtures, selectedFixtureKeys, getFixtureKey]);
+  const selectedFixtureKeySet = useMemo(
+    () => new Set(selectedFixtures.map(getFixtureKey)),
+    [selectedFixtures, getFixtureKey]
+  );
+
+  const selectedCompetitionsCount = useMemo(
+    () =>
+      new Set(
+        selectedFixtures.map((fx) => fx.leagueSlug || fx.competition || 'world')
+      ).size,
+    [selectedFixtures]
+  );
+
+  const filteredFixtures = useMemo(() => {
+    const q = fixtureSearchQuery
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    if (!q) return fixtures;
+    return fixtures.filter((fx) => {
+      const hay = `${fx.homeTeam} ${fx.awayTeam} ${fx.competition}`
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [fixtures, fixtureSearchQuery]);
+
+  const fixtureCompetitionGroups = useMemo(() => {
+    const selectable = MULTIPLE_COMPETITIONS.filter(
+      (c) => c.slug !== 'today' && c.slug !== 'tomorrow' && c.slug !== 'world'
+    );
+    return {
+      destaques: selectable.filter((c) => c.region === 'destaques'),
+      brasil_regional: selectable.filter((c) => c.region === 'brasil_regional'),
+      europa: selectable.filter((c) => c.region === 'europa'),
+      americas: selectable.filter((c) => c.region === 'americas'),
+      mundo: selectable.filter((c) => c.region === 'mundo'),
+    };
+  }, []);
 
   const handleToggleFixtureSelection = useCallback(
     (fx: SuggestedFixture) => {
       const key = getFixtureKey(fx);
-      setSelectedFixtureKeys((prev) => {
-        if (prev.includes(key)) {
-          return prev.filter((k) => k !== key);
+      setSelectedFixtures((prev) => {
+        if (prev.some((item) => getFixtureKey(item) === key)) {
+          return prev.filter((item) => getFixtureKey(item) !== key);
         }
         if (prev.length >= 10) {
           return prev;
         }
-        return [...prev, key];
+        return [...prev, fx];
       });
+    },
+    [getFixtureKey]
+  );
+
+  const handleRemoveSelectedFixture = useCallback(
+    (keyToRemove: string) => {
+      setSelectedFixtures((prev) =>
+        prev.filter((item) => getFixtureKey(item) !== keyToRemove)
+      );
     },
     [getFixtureKey]
   );
@@ -3268,18 +3331,36 @@ export default function App() {
         {activeTab === 'fixtures' && (
           <div className="max-w-5xl mx-auto space-y-4">
             <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3 mb-4">
                 <div>
                   <h2 className="font-display text-[48px] leading-[1.08] font-bold text-slate-900 dark:text-slate-100 break-words">
                     Confrontos sugeridos
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    ESPN + Flashscore · Marque jogos para montar dicas (Simples, Múltipla ou Múltipla + Comb.) ou toque em Analisar.
+                    ESPN + Flashscore · Alterne entre competições e marque jogos de ligas diferentes para montar seu bilhete personalizado.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => fetchFixtures(settings.championshipScope, true)}
+                  onClick={() => {
+                    const effectiveScope: AppSettings['championshipScope'] =
+                      fixtureLeagueFilter === 'scope:brasil'
+                        ? 'brasil'
+                        : fixtureLeagueFilter === 'scope:principais'
+                          ? 'principais'
+                          : fixtureLeagueFilter === 'scope:todos'
+                            ? 'todos'
+                            : settings.championshipScope;
+                    const specificLeague = fixtureLeagueFilter.startsWith('scope:')
+                      ? 'all'
+                      : fixtureLeagueFilter;
+                    fetchFixtures(
+                      effectiveScope,
+                      true,
+                      settings.searchPreferences,
+                      specificLeague
+                    );
+                  }}
                   disabled={isLoadingFixtures}
                   className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 shrink-0"
                 >
@@ -3290,6 +3371,104 @@ export default function App() {
                 </button>
               </div>
 
+              {/* Competition Selector & Team Filter */}
+              <div className="mb-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="relative min-w-0">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 flex items-center">
+                    <CompetitionFlag
+                      leagueSlug={
+                        fixtureLeagueFilter === 'all' || fixtureLeagueFilter.startsWith('scope:')
+                          ? 'world'
+                          : fixtureLeagueFilter
+                      }
+                      competition={
+                        MULTIPLE_COMPETITIONS.find((c) => c.slug === fixtureLeagueFilter)?.label ||
+                        'Internacional'
+                      }
+                      size="sm"
+                    />
+                  </span>
+                  <select
+                    aria-label="Filtrar partidas por competição"
+                    value={fixtureLeagueFilter}
+                    onChange={(e) => setFixtureLeagueFilter(e.target.value)}
+                    disabled={isLoadingFixtures}
+                    className="w-full min-h-[44px] pl-9 pr-9 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500 transition-colors disabled:opacity-60"
+                  >
+                    <optgroup label="Grupos de competições">
+                      <option value="all">
+                        Padrão do app ({settings.championshipScope === 'brasil' ? 'Brasil' : settings.championshipScope === 'principais' ? 'Principais ligas' : 'Todo o mundo'})
+                      </option>
+                      <option value="scope:todos">Todo o mundo (Várias ligas)</option>
+                      <option value="scope:principais">Principais ligas</option>
+                      <option value="scope:brasil">Brasil & Libertadores</option>
+                    </optgroup>
+                    <optgroup label="Destaques">
+                      {fixtureCompetitionGroups.destaques.map((comp) => (
+                        <option key={comp.slug} value={comp.slug}>
+                          {comp.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Brasil · Nacionais e Regionais">
+                      {fixtureCompetitionGroups.brasil_regional.map((comp) => (
+                        <option key={comp.slug} value={comp.slug}>
+                          {comp.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Europa & Seleções">
+                      {fixtureCompetitionGroups.europa.map((comp) => (
+                        <option key={comp.slug} value={comp.slug}>
+                          {comp.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Américas & Mundo">
+                      {fixtureCompetitionGroups.americas.map((comp) => (
+                        <option key={comp.slug} value={comp.slug}>
+                          {comp.label}
+                        </option>
+                      ))}
+                      {fixtureCompetitionGroups.mundo.map((comp) => (
+                        <option key={comp.slug} value={comp.slug}>
+                          {comp.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <ChevronDown
+                    className="w-4 h-4 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                </div>
+
+                <div className="relative min-w-0">
+                  <Search
+                    className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={fixtureSearchQuery}
+                    onChange={(e) => setFixtureSearchQuery(e.target.value)}
+                    placeholder="Buscar time ou campeonato..."
+                    aria-label="Buscar time ou campeonato na lista de jogos"
+                    className="w-full min-h-[44px] pl-9 pr-9 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500 transition-colors"
+                  />
+                  {fixtureSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setFixtureSearchQuery('')}
+                      aria-label="Limpar busca de jogos"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[32px] min-w-[32px] rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 inline-flex items-center justify-center"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {fixturesError && (
                 <div className="mb-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200">
                   {fixturesError}
@@ -3297,52 +3476,89 @@ export default function App() {
               )}
 
               {selectedFixtures.length > 0 && (
-                <div className="mb-4 rounded-xl border border-emerald-300/80 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-                  <div className="flex items-center justify-between sm:justify-start gap-2.5 text-xs">
-                    <span className="font-bold text-emerald-900 dark:text-emerald-200 tabular-nums">
-                      {selectedFixtures.length}{' '}
-                      {selectedFixtures.length === 1
-                        ? 'jogo selecionado'
-                        : 'jogos selecionados'}
-                      <span className="font-normal text-emerald-700/80 dark:text-emerald-300/80 ml-1">
-                        (máx. 10)
+                <div className="mb-4 rounded-xl border border-emerald-300/80 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 p-3 space-y-2.5">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2.5 text-xs">
+                      <span className="font-bold text-emerald-900 dark:text-emerald-200 tabular-nums">
+                        {selectedFixtures.length}{' '}
+                        {selectedFixtures.length === 1
+                          ? 'jogo selecionado'
+                          : 'jogos selecionados'}
+                        {selectedCompetitionsCount > 1 && (
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-300 ml-1">
+                            · {selectedCompetitionsCount} competições
+                          </span>
+                        )}
+                        <span className="font-normal text-emerald-700/80 dark:text-emerald-300/80 ml-1">
+                          (máx. 10)
+                        </span>
                       </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedFixtureKeys([])}
-                      className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline underline-offset-2"
-                    >
-                      Limpar
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFixtures([])}
+                        className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline underline-offset-2"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenFixtureTipModal('single')}
+                        className="min-h-[40px] px-2.5 sm:px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                      >
+                        <Target className="w-3.5 h-3.5 shrink-0" />
+                        <span>Simples</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenFixtureTipModal('multiple')}
+                        className="min-h-[40px] px-2.5 sm:px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                      >
+                        <Ticket className="w-3.5 h-3.5 shrink-0" />
+                        <span>Múltipla</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenFixtureTipModal('multiple_combined')}
+                        className="min-h-[40px] px-2 sm:px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                      >
+                        <Layers className="w-3.5 h-3.5 shrink-0" />
+                        <span className="hidden min-[420px]:inline">Múlt. + Comb.</span>
+                        <span className="min-[420px]:hidden">Combinada</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenFixtureTipModal('single')}
-                      className="min-h-[40px] px-2.5 sm:px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
-                    >
-                      <Target className="w-3.5 h-3.5 shrink-0" />
-                      <span>Simples</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenFixtureTipModal('multiple')}
-                      className="min-h-[40px] px-2.5 sm:px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
-                    >
-                      <Ticket className="w-3.5 h-3.5 shrink-0" />
-                      <span>Múltipla</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenFixtureTipModal('multiple_combined')}
-                      className="min-h-[40px] px-2 sm:px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
-                    >
-                      <Layers className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden min-[420px]:inline">Múlt. + Comb.</span>
-                      <span className="min-[420px]:hidden">Combinada</span>
-                    </button>
+                  {/* Persistent selected matches tray across competitions */}
+                  <div className="flex flex-wrap gap-1.5 pt-2 border-t border-emerald-200/70 dark:border-emerald-900/60">
+                    {selectedFixtures.map((sel) => {
+                      const selKey = getFixtureKey(sel);
+                      return (
+                        <span
+                          key={selKey}
+                          className="inline-flex items-center gap-1.5 max-w-full rounded-lg border border-emerald-200/90 dark:border-emerald-800/80 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-800 dark:text-slate-100"
+                        >
+                          <CompetitionFlag
+                            leagueSlug={sel.leagueSlug}
+                            competition={sel.competition}
+                            size="sm"
+                          />
+                          <span className="truncate max-w-[200px]">
+                            {sel.homeTeam} × {sel.awayTeam}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSelectedFixture(selKey)}
+                            aria-label={`Remover ${sel.homeTeam} × ${sel.awayTeam} do bilhete`}
+                            className="p-0.5 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 shrink-0"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -3352,29 +3568,51 @@ export default function App() {
                   <Loader2 className="w-4 h-4 animate-spin text-emerald-700 dark:text-emerald-400" />
                   <span>Buscando jogos ao vivo e próximos confrontos (ESPN + Flashscore)...</span>
                 </div>
-              ) : fixtures.length === 0 ? (
+              ) : filteredFixtures.length === 0 ? (
                 <div className="py-8 text-center space-y-3">
                   <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                    Nenhum jogo ao vivo ou agendado encontrado para o escopo selecionado no momento.
+                    {fixtureSearchQuery
+                      ? `Nenhum jogo encontrado para "${fixtureSearchQuery}" nesta seleção.`
+                      : 'Nenhum jogo ao vivo ou agendado encontrado para esta competição no momento.'}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('modules')}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold"
-                  >
-                    Digitar confrontos no Analisador
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {fixtureSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setFixtureSearchQuery('')}
+                        className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        Limpar busca
+                      </button>
+                    )}
+                    {fixtureLeagueFilter !== 'scope:todos' && (
+                      <button
+                        type="button"
+                        onClick={() => setFixtureLeagueFilter('scope:todos')}
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold"
+                      >
+                        Ver jogos de todo o mundo
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('modules')}
+                      className="min-h-[44px] px-4 py-2 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 text-xs font-semibold"
+                    >
+                      Pesquisar time em Modelos
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  {fixtures.map((fx, idx) => {
+                  {filteredFixtures.map((fx, idx) => {
                     const isFixtureLive = fx.dateLabel
                       .toLowerCase()
                       .startsWith('ao vivo');
                     const fxKey = getFixtureKey(fx);
-                    const isSelected = selectedFixtureKeys.includes(fxKey);
+                    const isSelected = selectedFixtureKeySet.has(fxKey);
                     const selectionLimitReached =
-                      !isSelected && selectedFixtureKeys.length >= 10;
+                      !isSelected && selectedFixtures.length >= 10;
                     const formattedCompetition = fx.competition.replace(/\s*·\s*/g, ' - ');
                     const formattedDateLabel = fx.dateLabel.replace(/\s*·\s*/g, ', ');
 

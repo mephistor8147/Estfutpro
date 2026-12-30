@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   BookmarkCheck,
@@ -109,8 +109,12 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [resolvedLegs, setResolvedLegs] = useState<SerieAMultipleLeg[]>([]);
+  const [resolvedSourceFixtures, setResolvedSourceFixtures] = useState<SuggestedFixture[]>([]);
   const [failedFixtures, setFailedFixtures] = useState<string[]>([]);
   const [loadTrigger, setLoadTrigger] = useState(0);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const forceRefreshRef = useRef(false);
 
   const [legOddInputs, setLegOddInputs] = useState<string[]>([]);
   const [comboOddInputs, setComboOddInputs] = useState<string[]>([]);
@@ -120,6 +124,7 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
     if (isOpen) {
       setMode(initialMode);
       setSaveError(null);
+      forceRefreshRef.current = false;
     }
   }, [isOpen, initialMode]);
 
@@ -132,13 +137,17 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
     if (!isOpen || fixtures.length === 0) return;
 
     let cancelled = false;
+    const shouldForceRefresh = forceRefreshRef.current;
+    forceRefreshRef.current = false;
     const run = async () => {
       setIsLoading(true);
       setResolvedLegs([]);
+      setResolvedSourceFixtures([]);
       setFailedFixtures([]);
       setProgress({ done: 0, total: fixtures.length });
 
-      const legsByIndex: Array<SerieAMultipleLeg | null> = fixtures.map(() => null);
+      const legsByIndex: Array<{ leg: SerieAMultipleLeg; fixture: SuggestedFixture } | null> =
+        fixtures.map(() => null);
       const failures: string[] = [];
       let completed = 0;
       const concurrency = 3;
@@ -156,7 +165,7 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
                 homeTeam: fx.homeTeam,
                 awayTeam: fx.awayTeam,
                 competition: fx.competition,
-                forceRefresh: loadTrigger > 0,
+                forceRefresh: shouldForceRefresh,
               }),
             });
             const json = await res.json();
@@ -164,8 +173,11 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
               throw new Error(json?.error || 'Sem dados disponíveis');
             }
             const payload = json as AnalysisResponsePayload;
-            const model = calculatePoissonModel(payload.data, settings);
-            legsByIndex[idx] = buildLegFromAnalysisPayload(fx, payload, model);
+            const model = calculatePoissonModel(payload.data, settingsRef.current);
+            legsByIndex[idx] = {
+              leg: buildLegFromAnalysisPayload(fx, payload, model),
+              fixture: fx,
+            };
           } catch {
             failures.push(`${fx.homeTeam} × ${fx.awayTeam}`);
           } finally {
@@ -182,7 +194,12 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
       );
 
       if (!cancelled) {
-        setResolvedLegs(legsByIndex.filter((l): l is SerieAMultipleLeg => l !== null));
+        const entries = legsByIndex.filter(
+          (entry): entry is { leg: SerieAMultipleLeg; fixture: SuggestedFixture } =>
+            entry !== null
+        );
+        setResolvedLegs(entries.map((e) => e.leg));
+        setResolvedSourceFixtures(entries.map((e) => e.fixture));
         setFailedFixtures(failures);
         setIsLoading(false);
       }
@@ -277,7 +294,7 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
   const multipleSignature = useMemo(() => {
     if (resolvedLegs.length === 0) return '';
     return `custom-multi::${resolvedLegs
-      .map((l) => `${l.homeTeam}|${l.awayTeam}|${l.marketLabel}`)
+      .map((l) => `${l.leagueSlug || 'world'}|${l.homeTeam}|${l.awayTeam}|${l.marketLabel}`)
       .join('||')}`;
   }, [resolvedLegs]);
 
@@ -286,13 +303,13 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
     return `multi-sg-combo::custom::${effectivePicksPerMatch}::c${includeCards ? 1 : 0}e${includeCorners ? 1 : 0}::${sameGameCombos
       .map(
         (c) =>
-          `${c.homeTeam}|${c.awayTeam}|${c.picks.map((p) => p.marketLabel).join('+')}`
+          `${c.leagueSlug || 'world'}|${c.homeTeam}|${c.awayTeam}|${c.picks.map((p) => p.marketLabel).join('+')}`
       )
       .join('||')}`;
   }, [sameGameCombos, effectivePicksPerMatch, includeCards, includeCorners]);
 
   const getSingleSignature = (leg: SerieAMultipleLeg) =>
-    `custom-single::${leg.homeTeam}|${leg.awayTeam}|${leg.marketLabel}`;
+    `custom-single::${leg.leagueSlug || 'world'}|${leg.homeTeam}|${leg.awayTeam}|${leg.marketLabel}`;
 
   const validateSlipNumbers = (
     totalOdd: number,
@@ -483,7 +500,10 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setLoadTrigger((prev) => prev + 1)}
+              onClick={() => {
+                forceRefreshRef.current = true;
+                setLoadTrigger((prev) => prev + 1);
+              }}
               disabled={isLoading}
               title="Atualizar dados dos jogos selecionados"
               className="min-h-[40px] min-w-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 inline-flex items-center justify-center transition-colors disabled:opacity-60"
@@ -885,11 +905,13 @@ export const FixtureTipBuilderModal: React.FC<FixtureTipBuilderModalProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const fxMatch = fixtures.find(
-                                (f) =>
-                                  f.homeTeam === leg.homeTeam &&
-                                  f.awayTeam === leg.awayTeam
-                              );
+                              const fxMatch =
+                                resolvedSourceFixtures[idx] ??
+                                fixtures.find(
+                                  (f) =>
+                                    f.homeTeam === leg.homeTeam &&
+                                    f.awayTeam === leg.awayTeam
+                                );
                               if (fxMatch) {
                                 onClose();
                                 onAnalyzeSingleFixture(fxMatch);

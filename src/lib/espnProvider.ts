@@ -975,10 +975,20 @@ function buildStandingsFromSchedule(
 
 export async function fetchEspnLiveFixtures(
   scope: ChampionshipScope,
-  searchPrefs?: Partial<SearchPreferences>
+  searchPrefs?: Partial<SearchPreferences>,
+  specificLeagueSlug?: string
 ): Promise<SuggestedFixture[]> {
-  const baseLeagues =
-    scope === 'brasil'
+  const cleanSpecificSlug = (specificLeagueSlug || '').trim();
+  const isSpecificLeague =
+    Boolean(cleanSpecificSlug) &&
+    cleanSpecificSlug !== 'all' &&
+    cleanSpecificSlug !== 'today' &&
+    cleanSpecificSlug !== 'tomorrow' &&
+    cleanSpecificSlug !== 'world';
+
+  const baseLeagues = isSpecificLeague
+    ? [cleanSpecificSlug]
+    : scope === 'brasil'
       ? [
           'bra.1',
           'bra.2',
@@ -1017,12 +1027,14 @@ export async function fetchEspnLiveFixtures(
             'conmebol.libertadores',
           ];
 
-  const favSlugs = Array.isArray(searchPrefs?.favoriteLeagues)
-    ? searchPrefs.favoriteLeagues
-        .map((s) => String(s || '').trim())
-        .filter((s) => Boolean(s) && s !== 'today' && s !== 'tomorrow' && s !== 'world')
-        .slice(0, 12)
-    : [];
+  const favSlugs = isSpecificLeague
+    ? []
+    : Array.isArray(searchPrefs?.favoriteLeagues)
+      ? searchPrefs.favoriteLeagues
+          .map((s) => String(s || '').trim())
+          .filter((s) => Boolean(s) && s !== 'today' && s !== 'tomorrow' && s !== 'world')
+          .slice(0, 12)
+      : [];
   const leagues = Array.from(new Set([...favSlugs, ...baseLeagues])).slice(0, 22);
 
   const initialResults = await Promise.all(
@@ -1049,11 +1061,11 @@ export async function fetchEspnLiveFixtures(
       );
     }).length;
 
-    if (activeCount < 3) {
+    if (activeCount < (isSpecificLeague ? 6 : 3)) {
       const calendar: string[] = data?.leagues?.[0]?.calendar || [];
       const nextDates = calendar
         .filter((d) => typeof d === 'string' && d.slice(0, 10) >= todayIso)
-        .slice(0, 2);
+        .slice(0, isSpecificLeague ? 3 : 2);
 
       for (const dateStr of nextDates) {
         const ymd = dateStr.slice(0, 10).replace(/-/g, '');
@@ -1113,10 +1125,10 @@ export async function fetchEspnLiveFixtures(
       // Exclude stale unstarted games more than 3 hours in the past
       if (!isLive && timestamp < now - 3 * 60 * 60 * 1000) continue;
 
-      if (!isLive && searchWindow === 'today') {
+      if (!isLive && !isSpecificLeague && searchWindow === 'today') {
         const evBrtDay = evDate ? BRT_DAY_FORMATTER.format(evDate) : '';
         if (evBrtDay !== todayBrtIso) continue;
-      } else if (!isLive && searchWindow === '48h') {
+      } else if (!isLive && !isSpecificLeague && searchWindow === '48h') {
         if (timestamp > now + 48 * 60 * 60 * 1000) continue;
       }
 
@@ -1143,25 +1155,24 @@ export async function fetchEspnLiveFixtures(
         const detail = statusType?.shortDetail || 'Em andamento';
         dateLabel = `Ao vivo · ${detail}`;
       } else if (evDate && !Number.isNaN(evDate.getTime())) {
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
-        const startOfEvDay = new Date(evDate);
-        startOfEvDay.setHours(0, 0, 0, 0);
-        const diffDays = Math.round(
-          (startOfEvDay.getTime() - startOfToday.getTime()) / (1000 * 60 * 60 * 24)
-        );
+        const evBrtDay = BRT_DAY_FORMATTER.format(evDate);
+        const tomorrowBrtIso = BRT_DAY_FORMATTER.format(new Date(now + 86_400_000));
         const timeStr = new Intl.DateTimeFormat('pt-BR', {
+          timeZone: 'America/Sao_Paulo',
           hour: '2-digit',
           minute: '2-digit',
+          hour12: false,
         }).format(evDate);
-        if (diffDays === 0) dateLabel = `Hoje · ${timeStr}`;
-        else if (diffDays === 1) dateLabel = `Amanhã · ${timeStr}`;
+        if (evBrtDay === todayBrtIso) dateLabel = `Hoje · ${timeStr}`;
+        else if (evBrtDay === tomorrowBrtIso) dateLabel = `Amanhã · ${timeStr}`;
         else {
           dateLabel = new Intl.DateTimeFormat('pt-BR', {
+            timeZone: 'America/Sao_Paulo',
             day: '2-digit',
             month: '2-digit',
             hour: '2-digit',
             minute: '2-digit',
+            hour12: false,
           }).format(evDate);
         }
       }
@@ -1200,7 +1211,7 @@ export async function fetchEspnLiveFixtures(
   });
 
   return collected
-    .slice(0, 14)
+    .slice(0, 36)
     .map(({ isLive: _isLive, timestamp: _ts, isFav: _isFav, ...rest }) => rest);
 }
 
