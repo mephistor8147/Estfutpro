@@ -920,10 +920,13 @@ interface InternalLegMarketCandidate {
   isPrimary?: boolean;
 }
 
+export type SameGameMarketChoice = 'result' | 'goals' | 'corners' | 'cards';
+
 export interface SameGameComboOptions {
   picksPerMatch?: 2 | 3 | 4;
   includeCards?: boolean;
   includeCorners?: boolean;
+  selectedMarkets?: SameGameMarketChoice[];
 }
 
 function poissonAtMost(lambda: number, maxK: number): number {
@@ -1030,8 +1033,16 @@ export function buildSameGameCombosFromLegs(
       ? { picksPerMatch: optionsOrCount, includeCards: true, includeCorners: true }
       : optionsOrCount;
   const picksPerMatch: 2 | 3 | 4 = opts.picksPerMatch ?? 2;
-  const includeCards = opts.includeCards ?? true;
-  const includeCorners = opts.includeCorners ?? true;
+  const selectedMarkets =
+    opts.selectedMarkets && opts.selectedMarkets.length > 0
+      ? Array.from(new Set(opts.selectedMarkets))
+      : null;
+  const includeCards = selectedMarkets
+    ? selectedMarkets.includes('cards')
+    : opts.includeCards ?? true;
+  const includeCorners = selectedMarkets
+    ? selectedMarkets.includes('corners')
+    : opts.includeCorners ?? true;
 
   return legs.map((leg, idx) => {
     const lambdaH = Math.max(0.25, leg.expectedGoalsHome || 1.25);
@@ -1326,7 +1337,62 @@ export function buildSameGameCombosFromLegs(
     const cardList = includeCards ? [cardOption] : [];
     const cornerList = includeCorners ? [cornerOption] : [];
 
-    if (picksPerMatch === 4) {
+    if (selectedMarkets) {
+      const wantResult = selectedMarkets.includes('result');
+      const wantGoals = selectedMarkets.includes('goals');
+      const wantCorners = selectedMarkets.includes('corners');
+      const wantCards = selectedMarkets.includes('cards');
+      const marketOrder: Record<SameGameMarketChoice, number> = {
+        result: 0,
+        goals: 1,
+        corners: 2,
+        cards: 3,
+      };
+      const extras: InternalLegMarketCandidate[] = [
+        ...(wantCorners ? [cornerOption] : []),
+        ...(wantCards ? [cardOption] : []),
+      ];
+
+      if (wantResult && wantGoals) {
+        let bestPairScore = -Infinity;
+        for (const r of resultPool) {
+          for (const g of goalPool) {
+            const candidateSet = [r, g, ...extras];
+            const joint = computeJoint(candidateSet);
+            const jointPct = joint * 100;
+            const avgPct =
+              candidateSet.reduce((acc, p) => acc + p.probabilityPct, 0) /
+              candidateSet.length;
+            const hasPrimary = candidateSet.some((p) => p.isPrimary);
+            const minIndividual = Math.min(...candidateSet.map((p) => p.probabilityPct));
+            const lowFloorPenalty = minIndividual < 54 ? (54 - minIndividual) * 1.4 : 0;
+            const score =
+              jointPct * 1.45 + avgPct * 0.4 + (hasPrimary ? 7 : 0) - lowFloorPenalty;
+
+            if (score > bestPairScore) {
+              bestPairScore = score;
+              bestJointProb = joint;
+              bestPicks = candidateSet;
+            }
+          }
+        }
+      } else {
+        const picked: InternalLegMarketCandidate[] = [];
+        if (wantResult) picked.push(bestResult);
+        if (wantGoals) picked.push(bestGoal);
+        picked.push(...extras);
+        bestPicks = picked;
+        bestJointProb = computeJoint(bestPicks);
+      }
+
+      bestPicks = bestPicks
+        .slice()
+        .sort(
+          (a, b) =>
+            (marketOrder[a.category as SameGameMarketChoice] ?? 99) -
+            (marketOrder[b.category as SameGameMarketChoice] ?? 99)
+        );
+    } else if (picksPerMatch === 4) {
       for (const r of resultPool) {
         for (const g of goalPool) {
           if (includeCards && includeCorners) {

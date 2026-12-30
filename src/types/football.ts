@@ -519,6 +519,27 @@ export interface SuggestedFixture {
   source?: 'espn' | 'flashscore' | 'web';
 }
 
+export interface TeamMatchSearchItem extends SuggestedFixture {
+  eventId?: string;
+  state: 'in' | 'pre' | 'post';
+  scoreLabel?: string;
+  timestamp?: number;
+}
+
+export interface TeamMatchSearchResponse {
+  team: {
+    name: string;
+    shortCode: string;
+    logoUrl?: string;
+    primaryColor?: string;
+    defaultCompetition?: string;
+  } | null;
+  matches: TeamMatchSearchItem[];
+  filteredByCompetition?: boolean;
+  usedCompetitionFallback?: boolean;
+  updatedAt: string;
+}
+
 export type MultipleDayFilter = 'all' | 'today' | 'tomorrow';
 export type MultipleLegStatus = 'pending' | 'won' | 'lost' | 'cancelled';
 export type MultipleTipStatus = 'pending' | 'won' | 'lost' | 'cashed_out' | 'cancelled';

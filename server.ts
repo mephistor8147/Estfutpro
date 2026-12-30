@@ -25,6 +25,7 @@ import {
   formatKickoffWindowLabel,
   sanitizeTimeHHMM,
 } from './src/lib/kickoffTimeFilter.js';
+import { searchTeamMatchesViaEspn } from './src/lib/espnProvider.js';
 
 dotenv.config();
 
@@ -61,6 +62,71 @@ async function startServer() {
       );
       if (status !== 429) {
         console.error('Error fetching fixtures:', error?.message || error);
+      }
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/search-team-matches', async (req, res) => {
+    try {
+      const team = String(req.body?.team || '').trim();
+      const competition = String(req.body?.competition || '').trim();
+      if (!team || team.length < 2) {
+        res
+          .status(400)
+          .json({ error: 'Digite pelo menos 2 letras do nome do time.' });
+        return;
+      }
+
+      const result = await searchTeamMatchesViaEspn(team, competition);
+      if (result.matches.length > 0) {
+        res.json(result);
+        return;
+      }
+
+      // Fallback: check current fixtures (ESPN + Flashscore) matching the team name
+      const norm = (s: string) =>
+        s
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .trim();
+      const q = norm(team);
+      const fixturesResp = await getFixturesService({ scope: 'todos' });
+      const matched = fixturesResp.fixtures.filter(
+        (f) => norm(f.homeTeam).includes(q) || norm(f.awayTeam).includes(q)
+      );
+      const matchedByComp = competition
+        ? matched.filter((f) => {
+            const c = norm(competition);
+            const fc = norm(f.competition);
+            return fc.includes(c) || c.includes(fc);
+          })
+        : matched;
+      const list = (matchedByComp.length > 0 ? matchedByComp : matched).slice(
+        0,
+        10
+      );
+
+      res.json({
+        team: result.team,
+        matches: list.map((f) => ({
+          ...f,
+          state: f.dateLabel.toLowerCase().includes('ao vivo') ? 'in' : 'pre',
+        })),
+        filteredByCompetition: Boolean(competition),
+        usedCompetitionFallback: Boolean(
+          competition && matchedByComp.length === 0 && matched.length > 0
+        ),
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      const { status, message } = resolveApiError(
+        error,
+        'Não foi possível buscar partidas para este time agora.'
+      );
+      if (status !== 429) {
+        console.error('Error searching team matches:', error?.message || error);
       }
       res.status(status).json({ error: message });
     }

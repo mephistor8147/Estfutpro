@@ -31,7 +31,10 @@ import {
   generateSuperCombinedTipPng,
   type SuperCombinedImagePayload,
 } from '../lib/shareMultipleImage.ts';
-import { buildSameGameCombosFromLegs } from '../lib/sportsbookEngine.ts';
+import {
+  buildSameGameCombosFromLegs,
+  type SameGameMarketChoice,
+} from '../lib/sportsbookEngine.ts';
 import type {
   CompetitionFeedbackPreference,
   CompetitionVariableWeights,
@@ -62,7 +65,7 @@ export interface SaveCombinedMultiplePayload {
   stake: number;
   potentialReturn: number;
   combinedProbabilityPct: number;
-  picksPerMatch: 2 | 3 | 4;
+  picksPerMatch: 1 | 2 | 3 | 4;
 }
 
 interface SerieAMultipleCardProps {
@@ -130,6 +133,37 @@ const FEEDBACK_RATING_OPTIONS: Array<{
     id: 'upsets_heavy',
     label: 'Muitas zebras',
     hint: 'Reduzir peso do fator casa',
+  },
+];
+
+const COMBINED_MARKET_OPTIONS: Array<{
+  id: SameGameMarketChoice;
+  label: string;
+  activeClass: string;
+}> = [
+  {
+    id: 'result',
+    label: 'Resultado',
+    activeClass:
+      'border-emerald-500/90 dark:border-emerald-500/80 bg-emerald-100/90 dark:bg-emerald-950/70 text-emerald-900 dark:text-emerald-200',
+  },
+  {
+    id: 'goals',
+    label: 'Gol (+/-)',
+    activeClass:
+      'border-sky-500/90 dark:border-sky-500/80 bg-sky-100/90 dark:bg-sky-950/70 text-sky-900 dark:text-sky-200',
+  },
+  {
+    id: 'corners',
+    label: 'Escanteios',
+    activeClass:
+      'border-cyan-500/90 dark:border-cyan-500/80 bg-cyan-100/90 dark:bg-cyan-950/70 text-cyan-900 dark:text-cyan-200',
+  },
+  {
+    id: 'cards',
+    label: 'Cartões',
+    activeClass:
+      'border-amber-500/90 dark:border-amber-500/80 bg-amber-100/90 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200',
   },
 ];
 
@@ -232,9 +266,10 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
   );
 
   const [tipMode, setTipMode] = useState<'multiple' | 'multiple_combined'>('multiple');
-  const [picksPerMatch, setPicksPerMatch] = useState<2 | 3 | 4>(2);
-  const [includeCards, setIncludeCards] = useState(true);
-  const [includeCorners, setIncludeCorners] = useState(true);
+  const [selectedMarkets, setSelectedMarkets] = useState<SameGameMarketChoice[]>([
+    'result',
+    'goals',
+  ]);
   const [legOddInputs, setLegOddInputs] = useState<string[]>([]);
   const [customTotalOddInput, setCustomTotalOddInput] = useState<string | null>(null);
   const [comboOddInputs, setComboOddInputs] = useState<string[]>([]);
@@ -268,16 +303,28 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
     competitionFeedback.weights,
   ]);
 
-  const effectivePicksPerMatch: 2 | 3 | 4 = selectedCount === 10 ? 2 : picksPerMatch;
+  const effectivePicksPerMatch = Math.max(
+    1,
+    Math.min(4, selectedMarkets.length)
+  ) as 1 | 2 | 3 | 4;
+
+  const handleToggleMarket = (marketId: SameGameMarketChoice) => {
+    setSelectedMarkets((prev) => {
+      if (prev.includes(marketId)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((id) => id !== marketId);
+      }
+      const order: SameGameMarketChoice[] = ['result', 'goals', 'corners', 'cards'];
+      return [...prev, marketId].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    });
+  };
 
   const sameGameCombos = useMemo(() => {
     if (!tip || tip.legs.length === 0) return [];
     return buildSameGameCombosFromLegs(tip.legs, {
-      picksPerMatch: effectivePicksPerMatch,
-      includeCards,
-      includeCorners,
+      selectedMarkets,
     });
-  }, [tip, effectivePicksPerMatch, includeCards, includeCorners]);
+  }, [tip, selectedMarkets]);
 
   const combinedMultiMetrics = useMemo(() => {
     if (sameGameCombos.length === 0) {
@@ -439,13 +486,13 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
 
   const combinedSignature = useMemo(() => {
     if (!tip || sameGameCombos.length === 0) return '';
-    return `multi-sg-combo::${tip.leagueSlug || selectedLeague}::${effectivePicksPerMatch}::c${includeCards ? 1 : 0}e${includeCorners ? 1 : 0}::${sameGameCombos
+    return `multi-sg-combo::${tip.leagueSlug || selectedLeague}::${selectedMarkets.join('-')}::${sameGameCombos
       .map(
         (c) =>
           `${c.homeTeam}|${c.awayTeam}|${c.picks.map((p) => p.marketLabel).join('+')}`
       )
       .join('||')}`;
-  }, [tip, selectedLeague, effectivePicksPerMatch, includeCards, includeCorners, sameGameCombos]);
+  }, [tip, selectedLeague, selectedMarkets, sameGameCombos]);
 
   const isCombinedSavedInHistory = useMemo(
     () => Boolean(combinedSignature && savedSignatures?.has(combinedSignature)),
@@ -872,76 +919,47 @@ export const SerieAMultipleCard: React.FC<SerieAMultipleCardProps> = ({
 
       {/* Mode Options Row (only shown for Múltipla + Combinada) */}
       <div className={tipMode === 'multiple_combined' ? 'mb-4 flex flex-col sm:flex-row sm:items-center justify-end gap-2.5' : 'hidden'}>
-
         {tipMode === 'multiple_combined' && (
-          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2 w-full">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Mesmos times · {selectedCount === 10 ? '2 mercados/jogo (limite 20)' : 'mercados por jogo'}:
+              Escolha os mercados:
             </span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div
-                role="group"
-                aria-label="Mercados combinados por jogo"
-                className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5 min-h-[36px]"
-              >
-                {([2, 3, 4] as const).map((cnt) => {
-                  const isDisabled = cnt > 2 && selectedCount === 10;
-                  const active = effectivePicksPerMatch === cnt;
-                  return (
-                    <button
-                      key={cnt}
-                      type="button"
-                      aria-pressed={active}
-                      disabled={isDisabled}
-                      title={
-                        isDisabled
-                          ? 'Com 10 jogos o máximo é 2 mercados/jogo (20 seleções por bilhete)'
-                          : undefined
-                      }
-                      onClick={() => setPicksPerMatch(cnt)}
-                      className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold tabular-nums transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
-                        active
-                          ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {cnt}/jogo
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div
-                role="group"
-                aria-label="Incluir mercados de cartões e escanteios"
-                className="inline-flex items-center gap-1.5"
-              >
-                <button
-                  type="button"
-                  aria-pressed={includeCards}
-                  onClick={() => setIncludeCards((prev) => !prev)}
-                  className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                    includeCards
-                      ? 'border-amber-400/90 dark:border-amber-600/80 bg-amber-100/90 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  Cartões
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={includeCorners}
-                  onClick={() => setIncludeCorners((prev) => !prev)}
-                  className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                    includeCorners
-                      ? 'border-cyan-400/90 dark:border-cyan-600/80 bg-cyan-100/90 dark:bg-cyan-950/70 text-cyan-900 dark:text-cyan-200'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  Escanteios
-                </button>
-              </div>
+            <div
+              role="group"
+              aria-label="Selecionar mercados para Múltipla + Combinada"
+              className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5"
+            >
+              {COMBINED_MARKET_OPTIONS.map((opt) => {
+                const active = selectedMarkets.includes(opt.id);
+                const isOnlySelected = active && selectedMarkets.length === 1;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleToggleMarket(opt.id)}
+                    title={
+                      isOnlySelected
+                        ? 'Mantenha pelo menos 1 mercado selecionado'
+                        : undefined
+                    }
+                    className={`min-h-[38px] px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
+                      active
+                        ? opt.activeClass
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {active && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
             </div>
+            {selectedCount === 10 && selectedMarkets.length > 2 && (
+              <span className="text-[11px] text-amber-700 dark:text-amber-400">
+                Ao salvar com 10 jogos, até 20 seleções são gravadas no histórico.
+              </span>
+            )}
           </div>
         )}
       </div>

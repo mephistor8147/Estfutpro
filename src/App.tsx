@@ -2,12 +2,12 @@ import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertCircle,
-  ArrowLeftRight,
   BarChart2,
   Bell,
   BookmarkCheck,
   CalendarDays,
   Check,
+  ChevronDown,
   Compass,
   Flame,
   Layers,
@@ -118,6 +118,8 @@ import type {
   SerieAMultipleTip,
   SuggestedFixture,
   SuperCombinedTip,
+  TeamMatchSearchItem,
+  TeamMatchSearchResponse,
   TipCalibrationFeedbackPayload,
   TipCalibrationHistoricalStats,
   UserAccountRecord,
@@ -313,11 +315,17 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 const QUICK_LEAGUES = [
   'Brasileirão Série A',
+  'Brasileirão Série B',
   'Copa do Brasil',
   'Copa Libertadores',
+  'Copa Sul-Americana',
   'Premier League',
   'UEFA Champions League',
   'La Liga',
+  'Serie A Itália',
+  'Bundesliga',
+  'Ligue 1',
+  'Liga Portugal',
 ];
 
 export default function App() {
@@ -856,7 +864,12 @@ export default function App() {
 
   const [homeTeamInput, setHomeTeamInput] = useState('Flamengo');
   const [awayTeamInput, setAwayTeamInput] = useState('Palmeiras');
-  const [competitionInput, setCompetitionInput] = useState('Brasileirão Série A');
+  const [competitionInput, setCompetitionInput] = useState('');
+  const [teamSearchInput, setTeamSearchInput] = useState('');
+  const [isSearchingTeam, setIsSearchingTeam] = useState(false);
+  const [teamSearchError, setTeamSearchError] = useState<string | null>(null);
+  const [teamSearchResult, setTeamSearchResult] =
+    useState<TeamMatchSearchResponse | null>(null);
 
   const [analysis, setAnalysis] = useState<AnalysisResponsePayload | null>(null);
   const [contextDelta, setContextDelta] = useState<{ home: number; away: number }>({
@@ -1535,14 +1548,51 @@ export default function App() {
     []
   );
 
+  const handleSearchTeamMatches = useCallback(
+    async (teamOverride?: string, competitionOverride?: string) => {
+      const q = (teamOverride ?? teamSearchInput).trim();
+      const comp = (competitionOverride ?? competitionInput).trim();
+      if (q.length < 2) {
+        setTeamSearchError('Digite pelo menos 2 letras do nome do time.');
+        setTeamSearchResult(null);
+        return;
+      }
+      setIsSearchingTeam(true);
+      setTeamSearchError(null);
+      setAnalyzeError(null);
+      try {
+        const res = await fetch('/api/search-team-matches', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ team: q, competition: comp }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          throw new Error(json.error || 'Não foi possível buscar partidas deste time.');
+        }
+        setTeamSearchResult(json as TeamMatchSearchResponse);
+      } catch (err: any) {
+        setTeamSearchResult(null);
+        setTeamSearchError(
+          err?.message || 'Erro ao buscar partidas para o time informado.'
+        );
+      } finally {
+        setIsSearchingTeam(false);
+      }
+    },
+    [teamSearchInput, competitionInput]
+  );
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    runAnalysis(homeTeamInput, awayTeamInput, competitionInput);
+    void handleSearchTeamMatches();
   };
 
-  const handleSwapTeams = () => {
-    setHomeTeamInput(awayTeamInput);
-    setAwayTeamInput(homeTeamInput);
+  const handleAnalyzeTeamMatch = (match: TeamMatchSearchItem) => {
+    setHomeTeamInput(match.homeTeam);
+    setAwayTeamInput(match.awayTeam);
+    setCompetitionInput(match.competition);
+    void runAnalysis(match.homeTeam, match.awayTeam, match.competition);
   };
 
   const handleSelectFixture = (fixture: SuggestedFixture) => {
@@ -1785,7 +1835,7 @@ export default function App() {
       status: 'pending',
       betType: 'multiple',
       source: 'tip',
-      notes: `Dicas quentes · Múltipla + Combinada (${payload.combos.length} jogos · ${payload.picksPerMatch} mercados/jogo · Poisson)`,
+      notes: `Dicas quentes · Múltipla + Combinada (${payload.combos.length} jogos · ${payload.picksPerMatch} ${payload.picksPerMatch === 1 ? 'mercado' : 'mercados'}/jogo · Poisson)`,
     };
     const next = [item, ...multipleHistoryRef.current];
     multipleHistoryRef.current = next;
@@ -3496,105 +3546,247 @@ export default function App() {
                     </p>
                   </div>
 
-                  <form onSubmit={handleSubmit} className="space-y-3">
-                    <div className="grid grid-cols-1 min-[440px]:grid-cols-[1fr_auto_1fr] items-end gap-2">
-                      <div className="min-w-0">
-                        <label
-                          htmlFor="home-team"
-                          className="block text-xs font-semibold text-emerald-800 dark:text-emerald-400 mb-1 truncate"
-                        >
-                          Time A (Mandante)
-                        </label>
-                        <input
-                          id="home-team"
-                          type="text"
-                          value={homeTeamInput}
-                          onChange={(e) => setHomeTeamInput(e.target.value)}
-                          placeholder="Ex: Flamengo"
-                          className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
-                        />
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={handleSwapTeams}
-                        aria-label="Inverter mandante e visitante"
-                        className="min-h-[44px] w-full min-[440px]:w-auto min-[440px]:min-w-[44px] px-3 min-[440px]:px-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  <form onSubmit={handleSubmit} className="space-y-3.5">
+                    <div>
+                      <label
+                        htmlFor="team-search"
+                        className="block text-xs font-semibold text-emerald-800 dark:text-emerald-400 mb-1"
                       >
-                        <ArrowLeftRight className="w-4 h-4 shrink-0" />
-                        <span className="min-[440px]:hidden">Inverter mandante e visitante</span>
-                      </button>
-
-                      <div className="min-w-0">
-                        <label
-                          htmlFor="away-team"
-                          className="block text-xs font-semibold text-blue-800 dark:text-blue-400 mb-1 truncate"
-                        >
-                          Time B (Visitante)
-                        </label>
-                        <input
-                          id="away-team"
-                          type="text"
-                          value={awayTeamInput}
-                          onChange={(e) => setAwayTeamInput(e.target.value)}
-                          placeholder="Ex: Palmeiras"
-                          className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-700 dark:focus:border-blue-500"
+                        Pesquisar por time
+                      </label>
+                      <div className="relative">
+                        <Search
+                          className="w-4 h-4 text-slate-400 dark:text-slate-500 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                          aria-hidden="true"
                         />
+                        <input
+                          id="team-search"
+                          type="text"
+                          value={teamSearchInput}
+                          onChange={(e) => {
+                            setTeamSearchInput(e.target.value);
+                            if (teamSearchError) setTeamSearchError(null);
+                          }}
+                          placeholder="Ex: Flamengo, Palmeiras, Real Madrid..."
+                          className="w-full min-h-[46px] pl-9 pr-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
+                        />
+                        {teamSearchInput && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTeamSearchInput('');
+                              setTeamSearchResult(null);
+                              setTeamSearchError(null);
+                            }}
+                            aria-label="Limpar busca de time"
+                            className="min-h-[34px] min-w-[34px] rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 inline-flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
                     <div>
                       <label
-                        htmlFor="competition"
+                        htmlFor="competition-select"
                         className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                       >
                         Campeonato
                       </label>
-                      <input
-                        id="competition"
-                        type="text"
-                        value={competitionInput}
-                        onChange={(e) => setCompetitionInput(e.target.value)}
-                        placeholder="Ex: Brasileirão Série A, Champions League"
-                        className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
-                      />
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        {QUICK_LEAGUES.map((league) => (
-                          <button
-                            key={league}
-                            type="button"
-                            onClick={() => setCompetitionInput(league)}
-                            className={`min-h-[44px] px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors border inline-flex items-center gap-1.5 ${
-                              competitionInput === league
-                                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
-                                : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                            }`}
-                          >
-                            <CompetitionFlag competition={league} size="sm" />
-                            <span>{league}</span>
-                          </button>
-                        ))}
+                      <div className="relative flex items-center">
+                        <span
+                          className="pointer-events-none absolute left-3 flex items-center"
+                          aria-hidden="true"
+                        >
+                          <CompetitionFlag
+                            competition={competitionInput || 'Internacional'}
+                            size="md"
+                          />
+                        </span>
+                        <select
+                          id="competition-select"
+                          value={competitionInput}
+                          onChange={(e) => {
+                            const nextComp = e.target.value;
+                            setCompetitionInput(nextComp);
+                            if (teamSearchInput.trim().length >= 2 && teamSearchResult) {
+                              void handleSearchTeamMatches(teamSearchInput, nextComp);
+                            }
+                          }}
+                          className="w-full min-h-[46px] pl-10 pr-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-medium text-slate-900 dark:text-slate-100 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-700 dark:focus:border-emerald-500"
+                        >
+                          <option value="">Todos os campeonatos</option>
+                          {competitionInput &&
+                            !QUICK_LEAGUES.includes(competitionInput) && (
+                              <option value={competitionInput}>
+                                {competitionInput}
+                              </option>
+                            )}
+                          {QUICK_LEAGUES.map((league) => (
+                            <option key={league} value={league}>
+                              {league}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown
+                          className="w-4 h-4 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                          aria-hidden="true"
+                        />
                       </div>
                     </div>
 
                     <button
                       type="submit"
-                      disabled={isAnalyzing}
+                      disabled={isSearchingTeam || isAnalyzing}
                       className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 active:scale-[0.99] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-65"
                     >
-                      {isAnalyzing ? (
+                      {isSearchingTeam ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                          <span>Pesquisando dados e calculando...</span>
+                          <span>Buscando partidas do time...</span>
                         </>
                       ) : (
                         <>
                           <Search className="w-4 h-4 shrink-0" />
-                          <span>Calcular probabilidades</span>
+                          <span>Pesquisar partidas</span>
                         </>
                       )}
                     </button>
                   </form>
+
+                  {teamSearchError && (
+                    <div className="mt-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-800 dark:text-rose-200">
+                      {teamSearchError}
+                    </div>
+                  )}
+
+                  {teamSearchResult && (
+                    <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {teamSearchResult.team && (
+                            <TeamCrest
+                              name={teamSearchResult.team.name}
+                              shortCode={teamSearchResult.team.shortCode}
+                              primaryColor={teamSearchResult.team.primaryColor}
+                              logoUrl={teamSearchResult.team.logoUrl}
+                              size="xs"
+                            />
+                          )}
+                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {teamSearchResult.team
+                              ? `Partidas de ${teamSearchResult.team.name}`
+                              : `Resultados para "${teamSearchInput.trim()}"`}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                          {teamSearchResult.matches.length}{' '}
+                          {teamSearchResult.matches.length === 1 ? 'jogo' : 'jogos'}
+                        </span>
+                      </div>
+
+                      {teamSearchResult.usedCompetitionFallback && competitionInput && (
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 rounded-lg px-2.5 py-1.5">
+                          Nenhuma partida em {competitionInput}; exibindo jogos em outros campeonatos.
+                        </p>
+                      )}
+
+                      {teamSearchResult.matches.length === 0 ? (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200/70 dark:border-slate-800">
+                          Nenhuma partida encontrada para este time no momento. Tente outro nome ou verifique a grafia.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-[340px] overflow-y-auto pr-0.5">
+                          {teamSearchResult.matches.map((match, mIdx) => {
+                            const isCurrentMatch =
+                              analysis &&
+                              analysis.data.homeTeam.name === match.homeTeam &&
+                              analysis.data.awayTeam.name === match.awayTeam;
+                            return (
+                              <button
+                                key={
+                                  match.eventId ||
+                                  `${match.homeTeam}-${match.awayTeam}-${mIdx}`
+                                }
+                                type="button"
+                                disabled={isAnalyzing}
+                                onClick={() => handleAnalyzeTeamMatch(match)}
+                                className={`w-full text-left rounded-xl border p-3 transition-colors disabled:opacity-60 ${
+                                  isCurrentMatch
+                                    ? 'border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/40'
+                                    : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-emerald-400 dark:hover:border-emerald-700 hover:bg-white dark:hover:bg-slate-900'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px] mb-2">
+                                  <span className="inline-flex items-center gap-1.5 min-w-0 text-slate-600 dark:text-slate-300 font-medium">
+                                    <CompetitionFlag
+                                      leagueSlug={match.leagueSlug}
+                                      competition={match.competition}
+                                      size="sm"
+                                    />
+                                    <span className="truncate">{match.competition}</span>
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center gap-1 font-mono tabular-nums shrink-0 whitespace-nowrap ${
+                                      match.state === 'in'
+                                        ? 'text-rose-600 dark:text-rose-400 font-bold'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {match.state === 'in' && (
+                                      <span
+                                        className="w-1.5 h-1.5 rounded-full bg-rose-600 dark:bg-rose-400 animate-pulse"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span>{match.dateLabel}</span>
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <div className="flex items-center shrink-0">
+                                      <TeamCrest
+                                        name={match.homeTeam}
+                                        shortCode={
+                                          match.homeShortCode ||
+                                          match.homeTeam.slice(0, 3)
+                                        }
+                                        primaryColor={match.homeColor}
+                                        logoUrl={match.homeLogoUrl}
+                                        size="xs"
+                                      />
+                                      <span className="-ml-1">
+                                        <TeamCrest
+                                          name={match.awayTeam}
+                                          shortCode={
+                                            match.awayShortCode ||
+                                            match.awayTeam.slice(0, 3)
+                                          }
+                                          primaryColor={match.awayColor}
+                                          logoUrl={match.awayLogoUrl}
+                                          size="xs"
+                                        />
+                                      </span>
+                                    </div>
+                                    <div className="min-w-0 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                                      {match.homeTeam}{' '}
+                                      <span className="font-normal text-slate-400">×</span>{' '}
+                                      {match.awayTeam}
+                                    </div>
+                                  </div>
+                                  <span className="text-[11px] font-semibold font-mono text-emerald-700 dark:text-emerald-400 shrink-0 whitespace-nowrap">
+                                    {match.scoreLabel ? `${match.scoreLabel} · ` : ''}
+                                    Analisar
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {analyzeError && (
                     <div className="mt-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-800 dark:text-rose-200">
